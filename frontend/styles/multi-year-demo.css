@@ -70,7 +70,7 @@
   .paws-my-tabs button{flex:none;white-space:nowrap;font-size:12px}
   .paws-my-panel{padding:10px}
 }
-/* Never mislabel the original 2026-27 timetable as a selected future/archived year. */
+/* Archived Calendar uses the workspace snapshot. */
 body.paws-my-year-preview-required #cal-card,
 body.paws-my-year-preview-required #compact-export-bar,
 body.paws-my-year-preview-required .cal-view-toggle{display:none!important}

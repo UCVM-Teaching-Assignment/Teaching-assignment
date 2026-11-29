@@ -108,11 +108,13 @@ function buildTables(legacyUsers = []) {
 }
 
 function createStore({ storage = null, legacyUsers = [], now = () => new Date(), autoLoadFixture = false } = {}) {
-  let tables = null, persistenceError = '';
+  let tables = null, observedStorage, persistenceError = '';
   const persist = value => {
     if(!storage)return true;
     try{
-      storage.setItem(STORAGE_KEY,JSON.stringify(packTestingTables(value)));
+      const serialized=JSON.stringify(packTestingTables(value));
+      storage.setItem(STORAGE_KEY,serialized);
+      observedStorage=serialized;
       persistenceError='';
       return true;
     }catch(error){
@@ -123,7 +125,7 @@ function createStore({ storage = null, legacyUsers = [], now = () => new Date(),
   const load = () => {
     if (tables) return tables;
     try {
-      const saved = storage && storage.getItem(STORAGE_KEY);
+      const saved = observedStorage = storage && storage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && parsed.version === 1) {
@@ -160,6 +162,7 @@ function createStore({ storage = null, legacyUsers = [], now = () => new Date(),
   };
   return {
     get tables() { return load(); },
+    sync() { if (tables && storage && storage.getItem(STORAGE_KEY)!==observedStorage) tables=null; },
     densityStatus(){
       const t=load();
       return {

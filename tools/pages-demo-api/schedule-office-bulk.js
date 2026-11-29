@@ -34,7 +34,7 @@ function createOfficeBulk({store}){
  function officeExport(uid,office){
   requireOffice(uid,office);
   const temp=fakeStore(),lab=createLabService({store:temp}),rows=[];
-  const all=list(store.tables.sessions).filter(s=>s.academicYear===store.tables.academicYear&&s.cancelled!==true);
+  const all=list(store.tables.sessions).filter(s=>s.academicYear===store.tables.academicYear&&s.cancelled!==true&&!store.annual?.readOnly(s.academicYear,s.courseCode));
   // LAB validation is scoped by Course/date, not by individual Session.
   // Include legacy siblings when ADC publishes a new station into that scope.
   const pendingScopes=new Set(all.filter(s=>s.sessionType==='LAB'&&s.scheduleStatus==='published'&&!hasLabRelease(store.tables,s)).map(labKey));
@@ -78,6 +78,9 @@ function createOfficeBulk({store}){
    const row=rows[i],id=val(row?.sessionId),s=originals.get(id),rowNumber=i+1;
    if(!row||typeof row!=='object'||Array.isArray(row)||!s||s.academicYear!==store.tables.academicYear||!(s.scheduleStatus==='published'||office==='lab'&&s.sessionType==='LAB'&&publishedLabScopes.has(labKey(s)))){
     errors.push({rowNumber,code:'INVALID_SESSION',message:'Use an ADC-published Session ID in the active academic year.'});continue;
+   }
+   if(store.annual?.readOnly(s.academicYear,s.courseCode)){
+    errors.push({rowNumber,code:'SOURCE_CHANGED',message:'This Course is managed in Academic Years. Use its current schedule and the individual LAB editor.'});continue;
    }
    if(office==='lab'&&s.sessionType!=='LAB'){errors.push({rowNumber,code:'INVALID_SESSION',message:'LAB imports must contain LAB Sessions only.'});continue}
    if(office==='adfa'&&!isPending(s)){errors.push({rowNumber,code:'STALE_REVISION',message:'Faculty work is already confirmed. Download a current template.'});continue}

@@ -20,7 +20,8 @@ function createLabService({store,annualState=()=>null}={}){
  const state=()=>store.bag('labScheduling',()=>({version:1,blocks:{},receipts:{}}));
  const annual=()=>annualState()||{};
  const stamp=()=>store.nowIso();
- function sources(){
+ function sources(working=true){
+  if(store.annual)return store.annual.rows({working}).filter(s=>s.cancelled!==true).map(s=>({...s,curriculumYear:String(s.curriculumYear)}));
   const result=list(store.tables.sessions).filter(s=>s.cancelled!==true).map(s=>({...s,curriculumYear:String(s.curriculumYear)}));
   // Future-year sessions come from the existing Academic Years workspace, not a
   // second course/session catalogue. Its publication still controls visibility.
@@ -34,8 +35,8 @@ function createLabService({store,annualState=()=>null}={}){
   }
   return result;
  }
- function context(sessionId){
-  const all=sources(),selected=all.find(s=>s.id===sessionId);
+ function context(sessionId,working=true){
+  const all=sources(working),selected=all.find(s=>s.id===sessionId);
   if(!selected||selected.sessionType!=='LAB')fail('NOT_FOUND','Select an existing LAB Course Session.');
   const scope={academicYear:selected.academicYear,curriculumYear:String(selected.curriculumYear),courseCode:selected.courseCode,date:selected.date};
   const scopeMatch=s=>Object.entries(scope).every(([k,v])=>String(s[k])===String(v));
@@ -120,7 +121,7 @@ function createLabService({store,annualState=()=>null}={}){
     issue('RESOURCE_REQUEST_REQUIRED','Submit LAB Reserve Notes (or select no animals required) before publishing this ADC-scheduled LAB.',session.id);
   }
   const course=annual().annual?.[ctx.scope.academicYear]?.[ctx.scope.courseCode];
-  if(ctx.scope.academicYear!==store.tables.academicYear){
+  if(ctx.scope.academicYear!==store.tables.academicYear||ctx.sessions.some(session=>session.annualWorkspace)){
    const release=list(course?.published).at(-1);
    if(!release)issue('COURSE_UNPUBLISHED','ADC must publish the Course schedule before LAB can publish its allocations.');
    else if(ctx.sessions.some(s=>!list(release.sessions).some(p=>p.id===s.id&&p.startTime===s.startTime&&p.endTime===s.endTime&&p.date===s.date&&p.topic===s.topic&&p.room===s.room)))
@@ -178,8 +179,10 @@ function createLabService({store,annualState=()=>null}={}){
   return {scope:clone(ctx.scope),version,publishedAt:at,stations:draft.stations.map(st=>({sessionId:st.sessionId,topic:st.label||ctx.sessions.find(s=>s.id===st.sessionId).topic||'',instructors:instructorRows(ctx.sessions.find(s=>s.id===st.sessionId)).map(({name,role,participantCategory})=>({name,role,participantCategory})),runs:actual.filter(r=>r.station===st).map(r=>({id:r.run.id,start:r.run.start,end:r.run.end,room:r.room?.label||'',subspace:r.room?.subspace||'',groups:r.run.mode==='all'?['All']:r.groupIds.map(id=>draft.groups.find(g=>g.id===id)?.code||''),studentCount:r.studentIds.length}))}))};
  }
  function publicView(sessionId){
-  const ctx=context(sessionId),p=state().blocks[ctx.key]?.publications.at(-1);
+  if(store.annual&&!sources(false).some(session=>session.id===sessionId&&session.sessionType==='LAB'))return null;
+  const ctx=context(sessionId,false),p=state().blocks[ctx.key]?.publications.at(-1);
   if(!p||ctx.archived)return null;
+  if(store.annual?.owns(ctx.scope.academicYear,ctx.scope.courseCode)&&p.sourceToken!==ctx.token)return null;
   if(ctx.scope.academicYear!==store.tables.academicYear&&!list(annual().annual?.[ctx.scope.academicYear]?.[ctx.scope.courseCode]?.published).length)return null;
   // ADFAD confirms staff after LAB publication. Public reads combine the
   // immutable group/room release with current confirmed Session instructors.
@@ -192,7 +195,10 @@ function createLabService({store,annualState=()=>null}={}){
  }
  function read(uid,sessionId){
   const u=actor(uid),ctx=context(sessionId),can=allowed(u,ctx),pub=can&&ctx.archived?clone(state().blocks[ctx.key]?.publications.at(-1)?.public||null):publicView(sessionId);
-  if(!can)return {scope:clone(ctx.scope),capabilities:{canEdit:false,canRoster:false},published:pub};
+  if(!can){
+   if(store.annual&&!sources(false).some(session=>session.id===sessionId&&session.sessionType==='LAB'))fail('NOT_FOUND','Select an existing LAB Course Session.');
+   return {scope:clone(store.annual?context(sessionId,false).scope:ctx.scope),capabilities:{canEdit:false,canRoster:false},published:pub};
+  }
   const r=record(ctx),sourceChanged=r.sourceToken!==ctx.token;
   const validation=sourceChanged?{canPublish:false,requiredApprovals:[],issues:[{code:'SOURCE_CHANGED',message:'Approved Sessions changed. Reload the approved source before saving or publishing.'}]}:validate(r.draft,ctx);
   return {scope:clone(ctx.scope),revision:r.revision,sourceChanged,draft:clone(r.draft),published:pub,publicationVersions:r.publications.map(p=>({version:p.public.version,at:p.public.publishedAt})),capabilities:{canEdit:!ctx.archived,canRoster:true},sourceSessions:ctx.sessions.map(s=>({id:s.id,topic:s.topic,start:clock(s.startTime),end:clock(s.endTime),instructors:instructorRows(s).map(({assignmentId,name,role,participantCategory})=>({assignmentId,name,role,participantCategory}))})),validation};

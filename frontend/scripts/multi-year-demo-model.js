@@ -41,8 +41,53 @@
     const value=codeFor(scope);
     return value===code||(value.startsWith(code)&&/^[\s:·,(/-]/.test(value.slice(code.length)));
   };
+  const MAIN_YEAR='2026-27';
+  const mainCourse=(source,year,code)=>(source.sessions||[]).filter(row=>row.academicYear===year&&codeFor(row.courseCode)===code);
+  const copyMainSession=raw=>({
+    id:raw.id,courseCode:codeFor(raw.courseCode),date:raw.date,topic:raw.topic||'',sessionType:raw.sessionType||'',
+    startTime:raw.startTime||'',endTime:raw.endTime||'',room:raw.room||'',
+    ...(raw.groupKey||raw.group?{group:raw.groupKey||raw.group}:{}),
+    assignments:(raw.assignments||[]).map(a=>({facultyId:a.facultyId,teachingRole:a.teachingRole||'',doeCredit:knownNumber(a.doeCredit)}))
+  });
+  const latestRelease=course=>course?.published.at(-1);
+  const ownsCourse=(year,course)=>Boolean(course&&(year!==MAIN_YEAR||latestRelease(course)&&latestRelease(course).by!=='demo-initial-migration'));
+  function projectSchedule(source,annualState,{year=null,working=false,calendar=false}={}){
+    const courses=annualState?.annual??{}, allowed=key=>(!year||year===key)&&!(calendar&&annualState?.years?.[key]?.status==='archived');
+    const useDraft=(key,course)=>working&&course.revision>1&&annualState.years[key].status!=='archived';
+    const original=source.sessions||[];
+    const rows=original.filter(row=>{
+      const key=row.academicYear,c=courses[key]?.[codeFor(row.courseCode)];
+      return allowed(key)&&!(c&&(ownsCourse(key,c)||useDraft(key,c)));
+    });
+    const originals=new Map(original.map(row=>[row.id,row]));
+    const catalog=new Map((source.courses||[]).map(row=>[codeFor(row.courseCode),row]));
+    for(const [key,entries] of Object.entries(courses)){
+      if(!allowed(key))continue;
+      for(const course of Object.values(entries)){
+        const draft=useDraft(key,course)||working&&key!==MAIN_YEAR&&annualState.years[key].status!=='archived';
+        if(!ownsCourse(key,course)&&!draft)continue;
+        const release=latestRelease(course);
+        for(const row of draft?course.working:release?.sessions||[]){
+          const prior=originals.get(row.id);
+          const assignments=row.assignments.map((assignment,index)=>{
+            const old=prior?.assignments.find(a=>a.facultyId===assignment.facultyId&&a.teachingRole===assignment.teachingRole);
+            const hours=row.startTime&&row.endTime?(Date.parse('2000-01-01T'+row.endTime+'Z')-Date.parse('2000-01-01T'+row.startTime+'Z'))/3600000:null;
+            return {...old,...assignment,sessionAssignmentId:old?.sessionAssignmentId??'annual:'+key+':'+row.id+':'+index,
+              creditedHours:Number.isFinite(hours)?hours:null,doeQuantity:Number.isFinite(hours)?hours:null};
+          });
+          rows.push({...prior,...row,assignments,academicYear:key,courseCode:course.code,courseName:course.title,
+            curriculumYear:catalog.get(course.code)?.curriculumYear??prior?.curriculumYear??null,
+            annualWorkspace:true,updatedAtUtc:draft?'working:'+course.revision:release.at});
+        }
+      }
+    }
+    return rows;
+  }
+
+  const facultyFromSource=rows=>rows.map(f=>({id:f.facultyId,name:nameFor(f)||'Name unavailable',active:f.active!==false,
+    activationDate:f.activationDate||null,appointmentValid:f.appointmentValid!==false,contractDoe:knownNumber(f.contractTeachingDoe)}));
   function bootstrap(source){
-    const faculty=clone(source.faculty||[]).map(f=>({id:f.facultyId,name:nameFor(f)||'Name unavailable',active:f.active!==false,activationDate:typeof f.activationDate==='string'?f.activationDate:null,appointmentValid:f.appointmentValid!==false,contractDoe:knownNumber(f.contractTeachingDoe)}));
+    const faculty=facultyFromSource(source.faculty||[]);
     const users=clone(source.users||[]).map(u=>({uid:u.firebaseUid,role:u.baseRole,facultyId:u.facultyId||null,name:u.displayName||u.firebaseUid}));
     const catalog=clone(source.courses||[]).map(c=>({code:codeFor(c.courseCode),title:c.courseName||c.courseCode,curriculumYear:c.curriculumYear||null}));
     const grouping={};
@@ -50,7 +95,7 @@
       if(raw.academicYear!=='2026-27')continue;
       const code=codeFor(raw.courseCode);
       if(!grouping[code])grouping[code]=[];
-      grouping[code].push({id:raw.id,courseCode:code,date:raw.date,topic:raw.topic||'',sessionType:raw.sessionType||'',startTime:raw.startTime||'',endTime:raw.endTime||'',room:raw.room||'',...(raw.groupKey||raw.group?{group:raw.groupKey||raw.group}:{}),assignments:clone(raw.assignments||[]).map(a=>({facultyId:a.facultyId,teachingRole:a.teachingRole||'',doeCredit:knownNumber(a.doeCredit)}))});
+      grouping[code].push(copyMainSession(raw));
     }
     const annual={'2026-27':{}};
     for(const [code,sessions] of Object.entries(grouping)){
@@ -74,8 +119,8 @@
     return {version:1,faculty,users,catalog,afc:clone(source.afcRecords||[]),years:{'2026-27':{status:'active',revision:1}},annual,roles,doe:{'2026-27':{policy:{status:'approved',copiedFrom:null},released:true,records:doeRecords,overrides:{}}},archives:[],audit:clone(source.history||[]).map(h=>({event:h.changeType||h.eventType||'legacy_change',actor:h.actorFirebaseUid||h.actorName||'',year:h.academicYear||'2026-27',at:h.changedAtUtc||h.occurredAtUtc||'',legacy:true,detail:{original:h}})),preferences:{},serial:0};
   }
   function createEngine({source={},readSource=null,storage=null,now=()=>new Date(),sampleYear2027=false}={}){
-    let state;
-    try{const saved=storage&&storage.getItem(STORAGE_KEY);if(saved){const decoded=JSON.parse(saved);if(decoded&&decoded.version===1&&decoded.years&&decoded.annual&&decoded.catalog)state=decoded}}catch(_){/* invalid local demo data; recreate safely */}
+    let state,lastSaved;
+    try{const saved=lastSaved=storage&&storage.getItem(STORAGE_KEY);if(saved){const decoded=JSON.parse(saved);if(decoded&&decoded.version===1&&decoded.years&&decoded.annual&&decoded.catalog)state=decoded}}catch(_){/* invalid local demo data; recreate safely */}
     if(!state)state=bootstrap(source);
     // The earlier Testing UI auto-loaded a 2027-28 sample. Never silently
     // discard a tester's manual changes; only remove known, untouched automatic
@@ -94,12 +139,10 @@
         }
         if(changed){
           state.afc=(state.afc||[]).filter(row=>row.afcRecordId!=='sample-2027-28-afc');
-          try{storage?.setItem(STORAGE_KEY,JSON.stringify(state));}catch(_) { /* in-memory cleanup retained */ }
+          try{if(storage&&storage.getItem(STORAGE_KEY)===lastSaved){const data=JSON.stringify(state);storage.setItem(STORAGE_KEY,data);lastSaved=data;}}catch(_) { /* in-memory cleanup retained */ }
         }
       }
     }
-    let lastSaved;
-    try{lastSaved=storage?.getItem(STORAGE_KEY);}catch(_){/* Storage errors are reported when saving. */}
     const persist=()=>{
       if(!storage)return;
       const serialized=JSON.stringify(state);
@@ -107,19 +150,27 @@
       lastSaved=serialized;
     };
     const stamp=()=>now().toISOString();
-    const getState=()=>clone(state);
-    const logged=(event,actor,year,detail={})=>{state.audit.push({event,actor:actor.uid||'',year,at:stamp(),detail:clone(detail)});persist()};
+    const getState=()=>clone({...state,faculty:facultyRows()});
+    const logged=(event,actor,year,detail={})=>state.audit.push({event,actor:actor.uid||'',year,at:stamp(),detail:clone(detail)});
     function commit(event,a,year,detail,apply){
-      if(storage&&storage.getItem(STORAGE_KEY)!==lastSaved)invalid('This academic workspace changed in another tab. Reload before continuing.');
-      const before=clone(state);
-      try{
-        const result=apply();
-        logged(event,a,year,detail);
-        return clone(result);
-      }catch(error){
-        state=before;
-        throw error;
-      }
+      const result=apply();
+      logged(event,a,year,detail);
+      return result;
+    }
+    function write(operation){
+      return (...args)=>{
+        if(storage&&storage.getItem(STORAGE_KEY)!==lastSaved)invalid('This academic workspace changed in another tab. Reopen it before continuing.');
+        const before=clone(state);
+        try{
+          const result=operation(...args);
+          if(storage&&storage.getItem(STORAGE_KEY)!==lastSaved)invalid('This academic workspace changed in another tab. Reopen it before continuing.');
+          persist();
+          return result===undefined?undefined:clone(result);
+        }catch(error){
+          state=before;
+          throw error;
+        }
+      };
     }
     const who=a=>{if(!a||!normalized(a.uid)||!normalized(a.role))invalid('Signed-in demo actor required');if(!canPlan(a)&&!isFaculty(a))invalid('Unsupported role permission');return a};
     const inspect=year=>{validateYear(year);const y=state.years[year];if(!y)invalid('Academic year not found');return y};
@@ -131,7 +182,14 @@
     const ownerOnly=a=>{who(a);if(!owner(a))invalid('Owner only')};
     const yearManager=a=>{who(a);if(!canManageYears(a))invalid('Academic year management permission required')};
     const annual=(year,code)=>{inspect(year);const row=state.annual[year]&&state.annual[year][codeFor(code)];if(!row)invalid('Annual Course not found');return row};
-    const faculty=fid=>state.faculty.find(f=>f.id===fid);
+    function facultyRows(){
+      const live=readSource?.()?.faculty;
+      if(!Array.isArray(live))return state.faculty;
+      const rows=new Map(state.faculty.map(f=>[f.id,{...f,active:false}]));
+      for(const item of facultyFromSource(live))rows.set(item.id,item);
+      return [...rows.values()];
+    }
+    const faculty=fid=>facultyRows().find(f=>f.id===fid);
     const effectiveOn=(f,date)=>Boolean(f?.active&&f?.appointmentValid&&(!f.activationDate||(date&&date>=f.activationDate)));
     function sharedAfc(){
       const rows=readSource?.()?.afcRecords;
@@ -142,8 +200,10 @@
       return [...imported.values()];
     }
     const afcBlocks=item=>item.active!==false&&item.availability!=='available';
-    const currentRelease=row=>row.published[row.published.length-1]||null;
-    const publicationRows=year=>Object.values(state.annual[year]||{}).flatMap(c=>{const release=currentRelease(c);return release?release.sessions.map(s=>({...clone(s),courseCode:c.code,courseName:c.title})):[]});
+    const currentRelease=row=>latestRelease(row)||null;
+    const publicationRows=year=>readSource&&state.years[year].status!=='archived'
+      ?projectSchedule(readSource(),state,{year}).map(row=>({...copyMainSession(row),courseName:row.courseName,curriculumYear:row.curriculumYear}))
+      :Object.values(state.annual[year]||{}).flatMap(course=>(currentRelease(course)?.sessions||[]).map(row=>({...clone(row),courseCode:course.code,courseName:course.title})));
     function sumCredits(sessions){
       const values=new Map();
       for(const session of sessions){
@@ -163,23 +223,24 @@
     }
     const creditFor=(values,id)=>values.has(id)?values.get(id):0;
     const roundCredit=value=>value===null?null:Math.round(value*100)/100;
-    function refreshPublishedDoe(year,afterChange){
-      const d=state.doe[year];if(!d.released||d.policy.status!=='approved')return;
-      const values=sumCredits(publicationRows(year)),records={};
-      for(const f of state.faculty){
-        const prior=d.records[f.id]||{};
-        const override=d.overrides[f.id]!==undefined?Number(d.overrides[f.id]):prior.override??null;
-        const base=roundCredit(creditFor(values,f.id));
-        records[f.id]={facultyId:f.id,base,override,effective:override===null?base:override,
-          needsReview:Boolean(base===null||prior.needsReview||(afterChange&&override!==null&&prior.base!==base))};
-      }
-      d.records=records;
+    function publishedDoeRecord(year,facultyId,base){
+      const d=state.doe[year],prior=d.records[facultyId];
+      const override=d.overrides[facultyId]??prior?.override??null;
+      return {facultyId,base,override,effective:override??base,
+        needsReview:base===null||Boolean(prior?.needsReview)||Boolean(override!==null&&prior&&prior.base!==base)};
     }
-    function authorizeCourseEditor(a,row){staff(a);if(canAdfa(a))return;
-      const identity=state.users.find(u=>u.uid===a.uid);
-      const fid=a.facultyId||identity&&identity.facultyId;
-      const source=(state.roles[row.year]||[]).filter(r=>r.status==='confirmed'&&r.facultyId===fid&&inCourseScope(r.scope,row.course.code));
-      if(!row.course.publishers.includes(a.uid)&&!source.length)invalid('Course scope permission required');
+    function refreshPublishedDoe(year){
+      const values=sumCredits(publicationRows(year));
+      state.doe[year].records=Object.fromEntries(facultyRows().map(({id})=>[id,publishedDoeRecord(year,id,roundCredit(creditFor(values,id)))]));
+    }
+    function publicationDoeChanges(year,code,before,after){
+      const d=state.doe[year];
+      if(!d.released||d.policy.status!=='approved')return [];
+      const previous=sumCredits(before),next=sumCredits(after);
+      const changed=[...new Set([...previous.keys(),...next.keys()])].filter(id=>creditFor(previous,id)!==creditFor(next,id));
+      if(!changed.length)return [];
+      const total=sumCredits([...publicationRows(year).filter(s=>s.courseCode!==code),...after]);
+      return changed.map(id=>({before:d.records[id]??null,after:publishedDoeRecord(year,id,roundCredit(creditFor(total,id)))}));
     }
     function canPublish(a,year,row){if(isReadOnlyAdministrator(a.role))return false;if(canConfirm(a))return true;
       const uid=normalized(a&&a.uid),fid=a&&a.facultyId||state.users.find(u=>u.uid===uid)?.facultyId;
@@ -229,7 +290,7 @@
       const available=['VTMD 200','VTMD 304','VTMD 422','VTMD 306']
         .filter(code=>state.catalog.some(c=>c.code===code));
       for(const row of state.catalog)if(available.length<3&&!available.includes(row.code))available.push(row.code);
-      const people=state.faculty.filter(f=>effectiveOn(f,'2027-09-01')).slice(0,5);
+      const people=facultyRows().filter(f=>effectiveOn(f,'2027-09-01')).slice(0,5);
       if(available.length<3||people.length<4)invalid('Synthetic 2027-28 sample requires at least three Catalog Courses and four eligible demo Faculty.');
       if(state.years[year]){
         editable(year);
@@ -332,7 +393,8 @@
       if(currentRelease(row)?.revision===row.revision)invalid('No changes: Working revision already published');
       const review=previewPublication(a,year,code);
       if(!review.canPublish)invalid('Course publication validation failed: '+review.issues.filter(x=>x.severity==='block').map(x=>x.code).join(', '));
-      const release={version:row.published.length+1,revision:row.revision,sessions:clone(row.working),at:stamp(),by:a.uid};row.published.push(release);refreshPublishedDoe(year,true);
+      const release={version:row.published.length+1,revision:row.revision,sessions:clone(row.working),at:stamp(),by:a.uid};row.published.push(release);
+      for(const {after} of review.publishedDoeImpact)state.doe[year].records[after.facultyId]=after;
       logged('course_published',a,year,{code:row.code,version:release.version});return clone(release);
     }
     // Selective rollover is opt-in: only the previous year's *last Published*
@@ -395,6 +457,32 @@
       if(!allowed[item.status]?.includes(next))invalid('Invalid year phase transition');
       item.status=next;item.revision++;logged('year_phase_changed',a,year,{phase:next});return clone(item);
     }
+    function legacyChanges(year,row){
+      if(year!==MAIN_YEAR||ownsCourse(year,row)||!readSource)return [];
+      const baseline=new Map((row.mainBaseline??currentRelease(row)?.sessions??[]).map(item=>[item.id,item]));
+      const live=new Map(mainCourse(readSource(),year,row.code).map(item=>[item.id,copyMainSession(item)]));
+      const working=new Map(row.working.map(item=>[item.id,item]));
+      const signature=item=>item?JSON.stringify(copyMainSession(item)):'';
+      return [...new Set([...baseline.keys(),...live.keys()])].filter(id=>signature(baseline.get(id))!==signature(live.get(id)))
+        .map(id=>({id,live:live.get(id),conflict:signature(working.get(id))!==signature(baseline.get(id))&&signature(working.get(id))!==signature(live.get(id))}));
+    }
+    function refreshMainCourse(a,year,code){
+      staff(a);editable(year);const row=annual(year,code);
+      if(!canEditCourse(a,year,row))invalid('Course scope permission required');
+      const changes=legacyChanges(year,row);
+      if(!changes.length)return {updated:0};
+      const conflicts=changes.filter(change=>change.conflict);
+      if(conflicts.length)invalid('Main Calendar and Working both changed '+conflicts.length+' of the same sessions. Reconcile those rows with the latest Calendar in Teaching Calendar Import, then refresh again.');
+      const working=new Map(row.working.map(item=>[item.id,item]));
+      for(const change of changes){
+        if(change.live)working.set(change.id,change.live);
+        else working.delete(change.id);
+      }
+      row.mainBaseline=mainCourse(readSource(),year,row.code).map(copyMainSession);
+      row.working=[...working.values()];row.revision++;row.finalizedRevision=0;
+      logged('main_calendar_reconciled',a,year,{code:row.code,sessionIds:changes.map(change=>change.id)});
+      return {updated:changes.length};
+    }
     function previewPublication(a,year,code){
       who(a);const y=inspect(year),row=annual(year,code),published=currentRelease(row),issues=[];
       const problem=(severity,code,message,sessionId='',facultyId=null)=>issues.push({severity,code,message,sessionId,...(facultyId?{facultyId}:{})});
@@ -403,6 +491,9 @@
       if(row.finalizedRevision!==row.revision)problem('block','NOT_FINALIZED','Current Working revision is not finalized');
       if(published?.revision===row.revision)problem('block','NO_CHANGES','Working revision already Published');
       const before=published?.sessions||[],after=row.working||[],past=new Map(before.map(x=>[x.id,x])),newMap=new Map(after.map(x=>[x.id,x]));
+      const mainChanges=legacyChanges(year,row);
+      if(mainChanges.length)problem('block','MAIN_CALENDAR_CHANGED','Main Calendar changed after this draft was opened. Refresh the draft from Main Calendar and finalize it again.');
+      const publishedDoeImpact=publicationDoeChanges(year,row.code,row.mainBaseline??before,after);
       const diff={added:after.filter(x=>!past.has(x.id)).length,removed:before.filter(x=>!newMap.has(x.id)).length,modified:0,assignmentChanges:0,changes:[]};
       for(const s of after){
         const old=past.get(s.id);
@@ -469,12 +560,12 @@
         }
       }
       return {year,code:row.code,sourceRevision:row.revision,currentPublishedVersion:published?.version||null,
-        diff,doeImpact,issues,canPublish:!issues.some(x=>x.severity==='block')};
+        diff,doeImpact,publishedDoeImpact,issues,canPublish:!issues.some(x=>x.severity==='block')};
     }
     function compareYears(a,fromYear,toYear){
       who(a);inspect(fromYear);inspect(toYear);
       const staffView=canAdfa(a),officeView=['adc','lab'].includes(a.role);
-      const people=staffView||officeView?state.faculty:state.faculty.filter(f=>f.id===a.facultyId);
+      const people=staffView||officeView?facultyRows():facultyRows().filter(f=>f.id===a.facultyId);
       const measure=(year,facultyId)=>{
         const teachingSessions=publicationRows(year).filter(s=>(s.assignments||[]).some(x=>x.facultyId===facultyId)).length;
         const published=state.doe[year];const allowed=staffView||(!officeView&&facultyId===a.facultyId);
@@ -485,14 +576,16 @@
         left:measure(fromYear,f.id),right:measure(toYear,f.id)}))};
     }
     function approvePolicy(a,year){business(a);editable(year);state.doe[year].policy.status='approved';logged('doe_policy_approved',a,year);return true}
-    function publishDoe(a,year){business(a);editable(year);const d=state.doe[year];if(d.policy.status!=='approved')invalid('Approved DOE rules required');d.released=true;refreshPublishedDoe(year,false);logged('doe_initial_published',a,year);return clone(d.records)}
+    function publishDoe(a,year){business(a);editable(year);const d=state.doe[year];if(d.policy.status!=='approved')invalid('Approved DOE rules required');d.released=true;refreshPublishedDoe(year);logged('doe_initial_published',a,year);return clone(d.records)}
     function setOverride(a,year,fid,value){business(a);editable(year);if(!faculty(fid))invalid('Unknown Faculty');if(!Number.isFinite(Number(value)))invalid('Invalid override');
       const d=state.doe[year];d.overrides[fid]=Number(value);if(d.released){const row=d.records[fid]||{facultyId:fid,base:0};row.override=Number(value);row.effective=Number(value);row.needsReview=false;d.records[fid]=row}
       logged('doe_override_set',a,year,{facultyId:fid});return true;
     }
     function getTeaching(a,year){who(a);inspect(year);return publicationRows(year).map(s=>({...s,assignments:(s.assignments||[]).filter(x=>!isFaculty(a)||x.facultyId===a.facultyId).map(x=>(isFaculty(a)||canAdfa(a))?x:{facultyId:x.facultyId,teachingRole:x.teachingRole})})).filter(s=>!isFaculty(a)||s.assignments.length)}
     function getCalendar(a,year){who(a);const y=inspect(year);if(isFaculty(a)&&y.status==='archived')invalid('Archived Calendar is hidden from Faculty');
-      const rows=isFaculty(a)?publicationRows(year):Object.values(state.annual[year]||{}).flatMap(c=>(y.status==='archived'?(currentRelease(c)?.sessions||[]):c.working).map(s=>({...s,courseName:c.title,courseCode:c.code})));
+      const rows=isFaculty(a)?publicationRows(year)
+        :readSource&&y.status!=='archived'?projectSchedule(readSource(),state,{year,working:canAdfa(a)})
+        :Object.values(state.annual[year]||{}).flatMap(c=>(y.status==='archived'?(currentRelease(c)?.sessions||[]):c.working).map(s=>({...s,courseName:c.title,courseCode:c.code})));
       return rows.map(s=>({id:s.id,courseCode:s.courseCode,courseName:s.courseName,date:s.date,topic:s.topic,sessionType:s.sessionType,startTime:s.startTime,endTime:s.endTime,room:s.room,
         instructorNames:(s.assignments||[]).map(x=>faculty(x.facultyId)?.name||'Unassigned').join('; ')}));
     }
@@ -502,7 +595,7 @@
     function getWorkingDoe(a,year){
       adfa(a);inspect(year);
       const values=sumCredits(Object.values(state.annual[year]||{}).flatMap(course=>course.working));
-      return state.faculty.map(f=>({facultyId:f.id,base:roundCredit(creditFor(values,f.id))}));
+      return facultyRows().map(f=>({facultyId:f.id,base:roundCredit(creditFor(values,f.id))}));
     }
     function conflictRows(year){const rows=[],afcRows=sharedAfc();
       for(const s of Object.values(state.annual[year]||{}).flatMap(c=>c.working.map(x=>({...x,courseCode:c.code}))))for(const x of s.assignments||[])for(const afc of afcRows){if(!afcBlocks(afc)||afc.facultyId!==x.facultyId)continue;if(s.date>=afc.startDate&&s.date<=afc.endDate){rows.push({courseCode:s.courseCode,sessionId:s.id,date:s.date,facultyId:x.facultyId,sourceId:afc.afcRecordId});}}
@@ -1030,21 +1123,82 @@
       logged('annual_role_confirmed',a,year,{roleId:id});
       return clone(role);
     }
-    function setPreferredYear(a,year){who(a);inspect(year);state.preferences[a.uid]={year,defaultRevision:state.planningDefault?.revision||0};persist()}
+    const preferences=new Map();
+    const preferenceKey=uid=>STORAGE_KEY+':year:'+encodeURIComponent(uid);
+    function setPreferredYear(a,year){
+      who(a);inspect(year);
+      const wanted={year,defaultRevision:state.planningDefault?.revision||0};
+      if(storage)storage.setItem(preferenceKey(a.uid),JSON.stringify(wanted));
+      preferences.set(a.uid,wanted);
+    }
+    function preferredYear(a){
+      const saved=storage?.getItem(preferenceKey(a.uid));
+      if(saved)try{return JSON.parse(saved)}catch(_){/* Old preference data may be malformed. */}
+      return preferences.get(a.uid)??state.preferences[a.uid];
+    }
     function getPreferredYear(a){
       who(a);
       const actual=currentYear(now()),fallback=state.years[actual]?actual:Object.keys(state.years).sort()[0];
-      if(isFaculty(a))return fallback;
-      const wanted=state.preferences[a.uid];
+      const wanted=preferredYear(a);
       const defaultYear=state.planningDefault?.year;
       if(canAdfa(a)&&state.years[defaultYear]&&state.years[defaultYear].status!=='archived'&&
         wanted?.defaultRevision!==state.planningDefault.revision)return defaultYear;
       const saved=typeof wanted==='string'?wanted:wanted?.year;
       return state.years[saved]?saved:fallback;
     }
-    function reset(){state=bootstrap(source);if(sampleYear2027)seed2027Sample({uid:'demo-synthetic-fixture',role:'owner'});persist();return getState()}
-    if(sampleYear2027&&!state.years['2027-28'])seed2027Sample({uid:'demo-synthetic-fixture',role:'owner'});
-    return Object.freeze({getState,createYear,seed2027Sample,addCourse,previewRollover,rolloverCourse,setYearPhase,previewPublication,compareYears,updateCatalog,addSession,editAssignment,resolveFacultyIssue,finalizeCourse,publishCourse,approvePolicy,publishDoe,setOverride,getTeaching,getCalendar,getCalendarLayers,getDoe,getWorkingDoe,getConflicts,addAfc,retireYear,restoreYear,copyHistorical,confirmRole,previewRoleConfirmations,confirmRolesBulk,setPreferredYear,getPreferredYear,setDefaultPlanningYear,confirmOfficeCourse,getOfficeProgress,historicalSuggestions,acceptHistoricalSuggestions,previewTeachingImport,commitTeachingImport,recoverTeachingImport,generateOfficeExport,advanceOfficeExport,officeExportTable,officeExportCsv,reset,currentYear});
+    function reset(){state=bootstrap(readSource?.()??source);if(sampleYear2027)seed2027Sample({uid:'demo-synthetic-fixture',role:'owner'});return getState()}
+    if(sampleYear2027&&!state.years['2027-28'])write(seed2027Sample)({uid:'demo-synthetic-fixture',role:'owner'});
+    return Object.freeze({
+      getState,
+      createYear:write(createYear),
+      seed2027Sample:write(seed2027Sample),
+      addCourse:write(addCourse),
+      previewRollover,
+      rolloverCourse:write(rolloverCourse),
+      setYearPhase:write(setYearPhase),
+      previewPublication,
+      compareYears,
+      updateCatalog:write(updateCatalog),
+      addSession:write(addSession),
+      editAssignment:write(editAssignment),
+      resolveFacultyIssue:write(resolveFacultyIssue),
+      finalizeCourse:write(finalizeCourse),
+      publishCourse:write(publishCourse),
+      approvePolicy:write(approvePolicy),
+      publishDoe:write(publishDoe),
+      setOverride:write(setOverride),
+      getTeaching,
+      getCalendar,
+      getCalendarLayers,
+      getDoe,
+      getWorkingDoe,
+      getConflicts,
+      addAfc:write(addAfc),
+      retireYear:write(retireYear),
+      restoreYear:write(restoreYear),
+      copyHistorical:write(copyHistorical),
+      confirmRole:write(confirmRole),
+      previewRoleConfirmations,
+      confirmRolesBulk:write(confirmRolesBulk),
+      setPreferredYear,
+      getPreferredYear,
+      setDefaultPlanningYear:write(setDefaultPlanningYear),
+      confirmOfficeCourse:write(confirmOfficeCourse),
+      getOfficeProgress,
+      historicalSuggestions,
+      acceptHistoricalSuggestions:write(acceptHistoricalSuggestions),
+      previewTeachingImport,
+      commitTeachingImport:write(commitTeachingImport),
+      recoverTeachingImport:write(recoverTeachingImport),
+      generateOfficeExport:write(generateOfficeExport),
+      advanceOfficeExport:write(advanceOfficeExport),
+      officeExportTable,
+      officeExportCsv,
+      reset:write(reset),
+      currentYear,
+      refreshMainCourse:write(refreshMainCourse),
+      coursePermissions:(actor,year,code)=>{who(actor);const row=annual(year,code);return {canEdit:canEditCourse(actor,year,row),canPublish:canPublish(actor,year,row)};}
+    });
   }
   // UX-04: a missing DOE value is shown as a dash, never as 0.00; unknown
   // session credit is reported as not recorded rather than counted as 0.
@@ -1057,5 +1211,5 @@
     const total=known.reduce((n,v)=>n+v,0).toFixed(2);
     return known.length===values.length?total:total+' + not recorded';
   }
-  return Object.freeze({createEngine,isReadOnlyAdministrator,STORAGE_KEY,currentYear,validateYear,formatDoeNumber,sessionDoeCredit});
+  return Object.freeze({createEngine,projectSchedule,ownsCourse,isReadOnlyAdministrator,STORAGE_KEY,currentYear,validateYear,formatDoeNumber,sessionDoeCredit});
 });

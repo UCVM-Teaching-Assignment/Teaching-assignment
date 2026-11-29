@@ -2,37 +2,32 @@ name: GitHub Pages Test Site
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
-    branches: [main]
+    types: [opened, synchronize, reopened, edited, closed]
+    branches: [main, 'testing/review-base-*']
 
 permissions:
   actions: read
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: github-pages-test
-  cancel-in-progress: true
 
 jobs:
-  verify_build_and_deploy:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+  verify_build:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'closed' ||
+       (github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     env:
       PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+      PAWS_BUILD_SHA: ${{ github.event.action == 'closed' && github.event.pull_request.merge_commit_sha || github.event.pull_request.head.sha }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.PAWS_BUILD_SHA }}
 
       - name: Require this PR's Change Log entry
-        if: github.event_name == 'pull_request'
+        if: github.event.action != 'closed'
         shell: bash
         run: |
           git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}"
@@ -79,7 +74,7 @@ jobs:
           --mode paws
           --pr "${{ github.event.pull_request.number }}"
           --head-sha "${{ github.event.pull_request.head.sha }}"
-          --build-sha "${{ github.event.pull_request.head.sha }}"
+          --build-sha "${{ env.PAWS_BUILD_SHA }}"
 
       - name: Browser smoke staged frontend demo
         env:
@@ -92,9 +87,6 @@ jobs:
           name: paws-adfad-office-browser-evidence
           path: ${{ runner.temp }}/paws-office-evidence
           if-no-files-found: error
-
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v6
 
       - name: Upload GitHub Pages artifact
         id: pages-artifact
@@ -125,6 +117,43 @@ jobs:
           done
           echo "::error::The uploaded Pages artifact is still missing from this run's artifact list."
           exit 1
+
+  deploy:
+    needs: verify_build
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages-test
+      cancel-in-progress: false
+    env:
+      PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+    steps:
+      - name: Verify merged commit is still the Testing main tip
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$tip" != "$RELEASE_SHA" ]]; then
+            echo "::error::Testing main has moved. Deploy the latest verified merge instead."
+            exit 1
+          fi
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
 
       - name: Deploy GitHub Pages test site
         id: deployment

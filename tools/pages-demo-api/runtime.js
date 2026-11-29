@@ -9,6 +9,7 @@ const { createDashboardFunctions } = require('../../server/src/runtime/swa-dashb
 const repos = require('./repos/index.js');
 const { isReadOnlyAdministrator, restrictAdministratorRequest, restrictAdministratorResponse } = require('./administrator-access');
 
+const { canonicalAcademicYear } = require('../../server/src/data/academic-year');
 const PROJECT = 'pages-demo';
 const ALL_WRITES = new Proxy({}, { get: (_, key) => key === 'then' ? undefined : true });
 
@@ -44,18 +45,28 @@ function createDemoRuntime(store) {
   // The Demo can show the shared synthetic curriculum. The ordinary sessions
   // route retains self scope, and this read identifies only the signed-in
   // viewer's assignments for My Teaching.
-  const teachingSchedule = createSwaFunctions({ api: createDataApi({
-    verifyToken: verify, findUser,
-    listSessions: ({ facultyId: viewerFacultyId, ...range }) => r.sessions.list({ ...range, viewerFacultyId })
-  }) });
+  function scopedTeachingSchedule(academicYear) {
+    return createSwaFunctions({api:createDataApi({
+      verifyToken:verify,findUser,
+      listSessions:({facultyId:viewerFacultyId,...range})=>r.sessions.list({
+        ...range,academicYear,viewerFacultyId,working:range.includeAssignmentTargets
+      })
+    })});
+  }
   const dashboardRoutes = createDashboardFunctions({
     traineeApi: routes.traineeApi,
     api: createDashboardApi({ verifyToken: verify, findUser, repository: r.dashboard, writeRepository: { ...r.afcWrite, ...r.facultyAdmin }, writeGates })
   });
   const route = async request => {
     const { pathname, searchParams } = new URL(request.url);
-    if (pathname === '/api/v1/sessions' && request.method === 'GET' && searchParams.get('view') === 'teaching-schedule')
-      return teachingSchedule(request);
+    if (pathname==='/api/v1/sessions'&&request.method==='GET'&&searchParams.get('view')==='teaching-schedule') {
+      let year=null;
+      if(searchParams.has('academicYear')) {
+        try { year=canonicalAcademicYear(searchParams.get('academicYear')); }
+        catch (_) { return {status:400,jsonBody:{error:{code:'INVALID_YEAR',message:'Choose a valid academic year.'}}}; }
+      }
+      return scopedTeachingSchedule(year)(request);
+    }
     if (pathname === '/api/v1/schedule-workflow' || pathname.startsWith('/api/v1/schedule-workflow/')) return schedulingWorkflow(request);
     if (pathname === '/api/v1/lab-scheduling' || pathname.startsWith('/api/v1/lab-scheduling/')) return labScheduling(request);
     const special = await routes.handle(pathname, request);

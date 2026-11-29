@@ -22,18 +22,26 @@ const path=require('node:path');
 const root=path.resolve(__dirname,'..');
 const read=relative=>fs.readFileSync(path.join(root,relative),'utf8');
 
-test('Pages workflow deploys only verified same-repository PRs to one fixed environment',()=>{
+test('Pages verifies candidate PRs and deploys only a verified merge to main',()=>{
   const workflow=read('.github/workflows/github-pages-test.yml');
-  assert.match(workflow,/pull_request:\s*\n\s+types:\s*\[opened, synchronize, reopened\]\s*\n\s+branches:\s*\[main\]/);
+  assert.match(workflow,/types: \[opened, synchronize, reopened, edited, closed\]/);
+  assert.match(workflow,/branches: \[main, 'testing\/review-base-\*'\]/);
+  const review=workflow.slice(0,workflow.indexOf('  deploy:'));
+  const deploy=workflow.slice(workflow.indexOf('  deploy:'));
+  assert.doesNotMatch(review,/deploy-pages|pages: write|id-token: write/);
+  assert.match(deploy,/needs: verify_build/);
+  assert.match(deploy,/github\.event\.action == 'closed'[\s\S]*pull_request\.merged == true[\s\S]*pull_request\.base\.ref == 'main'/);
+  assert.match(deploy,/RELEASE_SHA: \$\{\{ github\.event\.pull_request\.merge_commit_sha \}\}/);
+  assert.match(deploy,/\$tip" != "\$RELEASE_SHA/);
   assert.doesNotMatch(workflow,/pull_request_target/);
   assert.doesNotMatch(workflow,/\n\s*push:/);
   assert.match(workflow,/github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
   assert.match(workflow,/group:\s*github-pages-test/);
-  assert.match(workflow,/cancel-in-progress:\s*true/);
+  assert.match(workflow,/cancel-in-progress:\s*false/);
   assert.match(workflow,/contents:\s*read/);
   assert.match(workflow,/pages:\s*write/);
   assert.match(workflow,/id-token:\s*write/);
-  assert.match(workflow,/uses:\s*actions\/checkout@v4\s*\n\s*with:\s*\n\s*ref:\s*\$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
+  assert.match(workflow,/uses:\s*actions\/checkout@v4\s*\n\s*with:\s*\n\s*ref:\s*\$\{\{ env\.PAWS_BUILD_SHA \}\}/);
   assert.match(workflow,/npm ci/);
   assert.match(workflow,/npm run test:all/);
   assert.match(workflow,/npm run test:emulator/);
@@ -52,7 +60,7 @@ test('Pages workflow deploys only verified same-repository PRs to one fixed envi
   assert.ok(workflow.indexOf('Browser smoke staged frontend demo')<workflow.indexOf('Configure GitHub Pages'));
   assert.match(workflow,/--pr\s+["']?\$\{\{ github\.event\.pull_request\.number \}\}["']?/);
   assert.match(workflow,/--head-sha\s+["']?\$\{\{ github\.event\.pull_request\.head\.sha \}\}["']?/);
-  assert.match(workflow,/--build-sha\s+["']?\$\{\{ github\.event\.pull_request\.head\.sha \}\}["']?/);
+  assert.match(workflow,/--build-sha\s+["']?\$\{\{ env\.PAWS_BUILD_SHA \}\}["']?/);
   assert.match(workflow,/actions\/configure-pages@v6/);
   assert.match(workflow,/actions\/upload-pages-artifact@v5/);
   assert.match(workflow,/path:\s*\.deploy-static/);

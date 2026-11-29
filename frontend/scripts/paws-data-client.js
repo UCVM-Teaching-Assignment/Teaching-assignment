@@ -36,6 +36,11 @@
     try{return await response.json()}catch(_){return{}}
   }
 
+  function listPayload(body, field){
+    if(Array.isArray(body?.[field]))return body[field];
+    throw Object.assign(new Error('The PAWS data service returned an invalid '+field+' response.'),{code:'INVALID_API_RESPONSE'});
+  }
+
   function createPawsDataClient({
     fetchImpl=(typeof fetch==='function'?fetch.bind(globalThis):null),
     tokenProvider=defaultTokenProvider
@@ -335,7 +340,7 @@
       async teachingAssignmentWorkQueue({academicYear}={}){
         const query=new URLSearchParams({academicYear:String(academicYear||'')});
         const body=await request('/api/v1/teaching-assignments/work-queue?'+query.toString());
-        return Array.isArray(body.workQueue)?body.workQueue:[];
+        return listPayload(body,'workQueue');
       },
       async teachingAssignmentContributionTargets({academicYear}={}){
         const query=new URLSearchParams({academicYear:String(academicYear||'')});
@@ -381,14 +386,17 @@
         const body=await request('/api/v1/teaching-assignments/publications/history?'+query.toString());
         return Array.isArray(body.releases)?body.releases:[];
       },
-      async listSessions({start=null,end=null,teachingSchedule=false}={}){
+      async listSessions({start=null,end=null,teachingSchedule=false,academicYear=null}={}){
         const query=new URLSearchParams();
         if(start)query.set('start',String(start));
         if(end)query.set('end',String(end));
-        if(teachingSchedule&&root?.UCVM_PAWS_DEMO_API?.authoritative===false)query.set('view','teaching-schedule');
+        if(teachingSchedule&&root?.UCVM_PAWS_DEMO_API?.authoritative===false){
+          query.set('view','teaching-schedule');
+          if(academicYear)query.set('academicYear',academicYear);
+        }
         const suffix=query.toString()?'?'+query.toString():'';
         const body=await request('/api/v1/sessions'+suffix);
-        return Array.isArray(body.sessions)?body.sessions:[];
+        return listPayload(body,'sessions');
       },
       async patchSession(sessionId, patch){
         const id=String(sessionId??'').trim();

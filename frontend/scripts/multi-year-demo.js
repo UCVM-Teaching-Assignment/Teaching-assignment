@@ -26,7 +26,7 @@
   function load(){
     const demo=root.UCVM_PAWS_DEMO_API;
     if(!demo||!root.PAWS_MULTI_YEAR_DEMO_MODEL)throw Error('This workspace is only available in the PAWS browser-local Demo.');
-    if(!engine)engine=root.PAWS_MULTI_YEAR_DEMO_MODEL.createEngine({storage:root.localStorage,source:demo.store.tables,readSource:()=>demo.store.tables,sampleYear2027:false});
+    if(!engine)engine=root.PAWS_MULTI_YEAR_DEMO_MODEL.createEngine({storage:root.localStorage,source:demo.store.tables,readSource:()=>{demo.store.sync();return demo.store.tables;},sampleYear2027:false});
     return engine;
   }
   function actual(){const a=identity();if(!a)throw Error('Sign in to a synthetic Demo account before opening Academic Years.');return a;}
@@ -36,7 +36,7 @@
   const facultyName=(s,id)=>displayName(s.faculty.find(f=>f.id===id)?.name||(id?'Name unavailable':'Unassigned'));
   const eligibleFaculty=(s,date)=>s.faculty.filter(f=>f.active&&f.appointmentValid&&(!f.activationDate||date>=f.activationDate));
   const doeNumber=value=>root.PAWS_MULTI_YEAR_DEMO_MODEL.formatDoeNumber(value);
-  function canEditCourse(s,a,code){if(readOnlyAdministrator(a.role))return false;if(canEditAdfa(a.role))return true;const fid=a.facultyId||s.users.find(u=>u.uid===a.uid)?.facultyId;return (s.roles[selectedYear]||[]).some(r=>r.status==='confirmed'&&r.facultyId===fid&&['HICC','Course Coordinator'].includes(r.roleType)&&r.scope.toUpperCase().startsWith(code));}
+  const canEditCourse=(s,a,code)=>load().coursePermissions(a,selectedYear,code).canEdit;
   function label(s,code){const row=s.annual[selectedYear]?.[code];if(!row)return code;const pub=row.published.at(-1);return code+' · '+row.title+(pub?' · Published v'+pub.version:(row.working.length?' · Draft':' · Empty Draft'))+(pub&&row.revision!==pub.revision?' · Changes Pending':'');}
   function table(headers,rows){if(!rows.length)return '<p class="paws-my-empty">No records for this view.</p>';
     return '<div class="paws-my-scroller"><table class="paws-my-table"><thead><tr>'+headers.map(h=>'<th>'+E(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(cells=>'<tr>'+cells.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
@@ -44,7 +44,23 @@
   function input(label,name,type,extra){return '<label class="paws-my-field"><span>'+E(label)+'</span><input name="'+E(name)+'" type="'+E(type||'text')+'" '+(extra||'')+' required></label>';}
   function select(name,items,value,label){return '<select name="'+E(name)+'">'+opts(items,value,label)+'</select>';}
   function wrap(title,body){return '<section class="paws-my-panel"><h3>'+E(title)+'</h3>'+body+'</section>';}
-  function guard(fn){try{message='';const result=fn();if(!message)message='Updated in this browser Demo only.';render();syncHeader();return result}catch(error){message=error.message||String(error);render();return null;}}
+  function withWorkspaceLock(action){
+    const locks=root.navigator?.locks;
+    return locks?locks.request(root.PAWS_MULTI_YEAR_DEMO_MODEL.STORAGE_KEY,action):action();
+  }
+  function guard(fn){
+    const actor=identity()?.uid,year=selectedYear,opened=dialog;
+    return withWorkspaceLock(()=>{
+      if(identity()?.uid!==actor||selectedYear!==year||dialog!==opened)return;
+      const key=root.PAWS_MULTI_YEAR_DEMO_MODEL.STORAGE_KEY,before=root.localStorage.getItem(key);
+      message='';
+      try{fn();}catch(error){message=error.message||String(error);}
+      if(!message)message='Updated in this browser Demo only.';
+      render();
+      syncHeader();
+      if(root.localStorage.getItem(key)!==before)root.dispatchEvent(new CustomEvent('paws-annual-schedule-changed'));
+    });
+  }
   const previousYear=year=>{const n=Number(year.slice(0,4))-1;return n+'-'+String((n+1)%100).padStart(2,'0')};
   const PHASE_LABELS={planning:'Planning',review:'Planning · Review',active:'Current',archived:'Archived · Read-only'};
   const shownVersion=(role,stage)=>stage==='archived'?'Historical':isAdfa(role)?'Working / Confirmed':'Published';
@@ -53,11 +69,9 @@
     roleBulkSnapshot=null;officeView='datasets';
     teachingImport=null;
   }
-  function maskLegacyCalendar(a,s,year){
-    // The existing PAWS timetable still uses the original 2026-27 Demo data.
-    // Never allow a future-year header selection to relabel that calendar.
+  function bindArchivedCalendar(a,s,year){
     if(!doc.getElementById('calendar-body'))return;
-    const status=s.years[year].status,masked=year!=='2026-27'||status==='archived';
+    const status=s.years[year].status,masked=status==='archived';
     doc.body.classList.toggle('paws-my-year-preview-required',masked);
     let banner=doc.getElementById('paws-year-preview-notice');
     if(!banner){
@@ -76,7 +90,7 @@
     if(['faculty','hicc','visc'].includes(a.role)&&status==='archived'){
       banner.innerHTML='<strong>'+E(year)+' · Archived Calendar hidden</strong><p>Faculty can still view their historical Published Teaching and DOE.</p><button type="button" data-my-preview-open="teaching">View Historical Teaching</button> <button type="button" data-my-preview-open="doe">View Historical DOE</button>';
     }else{
-      banner.innerHTML='<strong>'+E(year)+' · Academic Year Demo Calendar</strong><p>The original 2026-27 timetable is hidden to prevent mixing academic years. Open the Demo to view '+E(year)+' Sessions.</p><button type="button" data-my-preview-open="calendar">Open Selected Year Calendar</button>';
+      banner.innerHTML='<strong>'+E(year)+' · Archived Calendar</strong><p>Open the archived Calendar snapshot.</p><button type="button" data-my-preview-open="calendar">Open Selected Year Calendar</button>';
     }
   }
   function syncHeader(){
@@ -85,7 +99,7 @@
     try{
       const a=identity();
       if(!a){
-        lastHeaderUid='';selectedYear='';clearYearSelection();
+        lastHeaderUid='';selectedYear='';header.dataset.context='';clearYearSelection();
         if(dialog?.open)dialog.close();
         header.innerHTML='';header.disabled=true;
         if(phase)phase.textContent='Sign in to select a year';
@@ -103,7 +117,12 @@
       header.disabled=false;
       header.innerHTML=opts(allowed,x=>x,x=>x+' · '+PHASE_LABELS[s.years[x].status]);header.value=year;
       if(phase)phase.textContent=PHASE_LABELS[s.years[year].status]+' · '+shownVersion(a.role,s.years[year].status);
-      maskLegacyCalendar(a,s,year);
+      bindArchivedCalendar(a,s,year);
+      const next=context+'|'+year+'|'+s.years[year].status;
+      if(header.dataset.context!==next){
+        header.dataset.context=next;
+        root.dispatchEvent(new CustomEvent('paws-academic-year-changed',{detail:{academicYear:year,phase:s.years[year].status}}));
+      }
     }catch(_){/* Demo auth/API bootstrap has not initialized yet */}
   }
   function viewCalendar(a,s){
@@ -133,7 +152,8 @@
     const canPlan=roleCanWork(a.role)&&a.role!=='faculty';
     const codes=Object.keys(annual).filter(code=>isAdfa(a.role)||canEditCourse(s,a,code)||annual[code].published.length>0).sort();
     if(!codes.includes(selectedCode))selectedCode=codes[0]||'';
-    const canEdit=selectedCode&&canEditCourse(s,a,selectedCode);
+    const permissions=selectedCode?load().coursePermissions(a,selectedYear,selectedCode):{};
+    const canEdit=permissions.canEdit;
     let html='<div class="paws-my-two"><div>'+wrap('Annual Courses',
        '<p class="paws-my-muted">Shared Catalog, separate Course/Session/Assignment records for every academic year.</p>'+
        (canEditAdfa(a.role)&&yearState!=='archived'?'<form data-my-form="add-course" class="paws-my-form"><label class="paws-my-field"><span>Select from Catalog</span>'+select('code',s.catalog.filter(c=>!annual[c.code]),c=>c.code,c=>c.code+' · '+c.title)+'</label><button type="submit">Add Course</button></form>':'')+
@@ -143,7 +163,7 @@
     let body='<p class="paws-my-muted">'+E(row.title)+' · Working revision '+E(row.revision)+' · '+(office?'Confirmed v'+E(office.version):'Confirmation pending')+' · '+(pub?'Published v'+E(pub.version):'Publication pending')+'</p>';
     if(canEdit&&yearState!=='archived'){
       if(isBusiness(a.role))body+='<button data-my-action="finalize">ADFAD Finalize Working revision</button> <button data-my-tab="office">Office Confirmation</button> ';
-      if(a.role!=='developer')body+='<button data-my-action="review-publish">'+(pub?'Review & Publish Changes':'Review & Publish Course')+'</button>';
+      if(permissions.canPublish&&a.role!=='developer')body+='<button data-my-action="review-publish">'+(pub?'Review & Publish Changes':'Review & Publish Course')+'</button>';
       body+='<form data-my-form="add-session" class="paws-my-form paws-my-grid">'+
         input('Date','date','date','min="'+selectedYear.slice(0,4)+'-05-01" max="'+String(Number(selectedYear.slice(0,4))+1)+'-04-30"')+
         input('Topic','topic','text','placeholder="Topic / Session"')+
@@ -320,8 +340,11 @@
             '<button type="button" data-my-open-course="'+E(selectedCode)+'">Open Course</button>':'—';
         return [E(issue.severity.toUpperCase()),E(issue.code),E(issue.message)+(row?'<div class="paws-my-muted">'+E(row.date||'No date')+' · '+E(row.topic||'Untitled Session')+' · '+E(row.id)+'</div>':''),control];
       })):'<p class="paws-my-pass">No blocking issues or warnings.</p>')+
-      wrap('DOE impact · Published calculation on release',table(['Faculty','Before','After','Change'],p.doeImpact.map(x=>[E(facultyName(s,x.facultyId)),E(doeNumber(x.before)),E(doeNumber(x.after)),E(doeNumber(x.delta))])));
+      wrap('DOE impact · Published calculation on release',table(['Faculty','Before','After','Review'],p.publishedDoeImpact.map(({before,after})=>[E(facultyName(s,after.facultyId)),E(doeNumber(before?.effective)),E(doeNumber(after.effective)),E(after.needsReview?'Needs ADFAD Review':'')])));
     if(s.years[selectedYear].status!=='archived')content+='<p class="paws-my-muted">Publish updates only this Course. If Published DOE is already enabled it recalculates from the new release, retaining manual Overrides for ADFAD review.</p><button data-my-action="publish-confirm" '+(p.canPublish?'':'disabled')+' type="button">'+(p.currentPublishedVersion?'Publish Changes':'Publish Course')+'</button>';
+    if(p.issues.some(issue=>issue.code==='MAIN_CALENDAR_CHANGED')&&canEditCourse(s,a,selectedCode)){
+      content+='<button data-my-action="refresh-main-course" type="button">Refresh draft from Main Calendar</button>';
+    }
     return wrap('Publish Changes · Review & Validation',content);
   }
   function viewComparison(a,s){
@@ -442,7 +465,6 @@
     if(kind==='rollover-preview'){rolloverPreview=m.previewRollover(a,{fromYear:previousYear(selectedYear),toYear:selectedYear,code:values.code,options:{sessions:values.sessions==='on',instructors:values.instructors==='on',schedule:values.schedule==='on'}});message='Rollover preview ready · confirm fields before copying.';}
   }
   function clickAction(action){const a=actual(),m=load();
-    if(action==='close'){dialog.close();return;}
     if(action==='create-year'){
       const years=Object.keys(state().years).sort(),last=years[years.length-1],start=Number(last.slice(0,4))+1,next=start+'-'+String((start+1)%100).padStart(2,'0');
       m.createYear(a,next);clearYearSelection();selectedYear=next;tab='office';m.setPreferredYear(a,next);
@@ -456,9 +478,13 @@
       teachingImport=null;selectedCode=draft.courseCode;
       message='Teaching Calendar import applied to '+selectedYear+' Working.';
     }
+    if(action==='refresh-main-course'){
+      const result=m.refreshMainCourse(a,selectedYear,selectedCode);
+      message=result.updated+' Main Calendar session(s) reconciled. Verify Working and finalize again.';
+    }
     if(action==='finalize')m.finalizeCourse(a,selectedYear,selectedCode);
     if(action==='review-publish'){tab='review';message='Review the changes and validation results before publishing.';}
-    if(action==='publish-confirm'){const p=m.previewPublication(a,selectedYear,selectedCode);if(!p.canPublish)throw Error('Publication is blocked. Resolve validation issues first.');if(root.confirm('Publish '+selectedCode+' for '+selectedYear+'? '+p.issues.filter(x=>x.severity==='warn').length+' warnings; DOE changes: '+p.doeImpact.length+'.')){m.publishCourse(a,selectedYear,selectedCode);tab='courses';}}
+    if(action==='publish-confirm'){const p=m.previewPublication(a,selectedYear,selectedCode);if(!p.canPublish)throw Error('Publication is blocked. Resolve validation issues first.');if(root.confirm('Publish '+selectedCode+' for '+selectedYear+'? '+p.issues.filter(x=>x.severity==='warn').length+' warnings; DOE changes: '+p.publishedDoeImpact.length+'.')){m.publishCourse(a,selectedYear,selectedCode);tab='courses';}}
     if(action==='rollover-confirm'&&rolloverPreview){const p=rolloverPreview;if(root.confirm('Create '+p.code+' in '+selectedYear+' from last Published '+p.sourceYear+'? Existing Courses are never overwritten.')){m.rolloverCourse(a,{fromYear:p.sourceYear,toYear:p.destinationYear,code:p.code,options:p.options});selectedCode=p.code;rolloverPreview=null;tab='courses';}}
     if(action==='confirm-all-roles'){
       const snapshot=roleBulkSnapshot;
@@ -492,7 +518,7 @@
       file.href=url;file.download='paws-'+year+'-'+receipt.template+'-'+id+'.'+format;
       doc.body.appendChild(file);
       try{file.click();}finally{file.remove();}
-      if(receipt.status==='Generated')m.advanceOfficeExport(a,year,id,'Exported');
+      if(receipt.status==='Generated')await withWorkspaceLock(()=>m.advanceOfficeExport(a,year,id,'Exported'));
       message=(format==='xlsx'?'Excel':'CSV')+' download started. Delivery status is recorded separately.';
     }finally{if(url)root.setTimeout(()=>root.URL.revokeObjectURL(url),1000);}
   }
@@ -546,9 +572,11 @@
         if(root.confirm('Recover the prior Working revision in '+selectedYear+'?'))load().recoverTeachingImport(actual(),selectedYear,recover.dataset.myRecoverImport);
       });return;}
       const role=event.target.closest('[data-my-confirm-role]');if(role){guard(()=>load().confirmRole(actual(),selectedYear,role.dataset.myConfirmRole));return;}
-      const action=event.target.closest('[data-my-action]');if(action)guard(()=>clickAction(action.dataset.myAction));
+      const action=event.target.closest('[data-my-action]');
+      if(action?.dataset.myAction==='close'){dialog.close();return;}
+      if(action)guard(()=>clickAction(action.dataset.myAction));
     });
-    dialog.addEventListener('change',event=>{if(event.target.matches('[data-my-year]'))guard(()=>{const a=actual();clearYearSelection();selectedYear=event.target.value;load().setPreferredYear(a,selectedYear);});
+    dialog.addEventListener('change',event=>{if(event.target.matches('[data-my-year]'))guard(()=>{root.PAWS_YEAR_CONTEXT.select(event.target.value);});
       if(event.target.matches('[data-my-office-course]')){selectedCode=event.target.value;render();}
       if(event.target.matches('[data-my-phase]'))guard(()=>load().setYearPhase(actual(),selectedYear,event.target.value));
       if(event.target.matches('[data-my-calendar-layer]')){
@@ -575,10 +603,7 @@
     controls.innerHTML='<label for="paws-global-academic-year">Academic year</label><select id="paws-global-academic-year" aria-label="PAWS Testing academic year"></select><span id="paws-global-academic-phase" class="paws-my-global-phase" aria-live="polite">Demo only</span>';
     target.insertBefore(controls,button);
     controls.querySelector('select').addEventListener('change',event=>guard(()=>{
-      const a=actual(),year=event.target.value;load().setPreferredYear(a,year);
-      // The original Beta-derived Calendar is hard-coded to 2026-27. Use the
-      // academic-year Demo Calendar for every year switch; never relabel it.
-      open({year,tab:'calendar'});
+      root.PAWS_YEAR_CONTEXT.select(event.target.value);
     }));
     root.addEventListener('ucvm-timetable-user',syncHeader);
     root.addEventListener('resize',revealCurrentTab);
@@ -587,10 +612,30 @@
       engine=null;selectedYear='';clearYearSelection();
       if(dialog?.open)dialog.close();
       syncHeader();
+      root.dispatchEvent(new CustomEvent('paws-annual-schedule-changed'));
     });
     try{root.firebase?.auth?.()?.onAuthStateChanged?.(syncHeader)}catch(_){}
     root.setTimeout?.(syncHeader,250);root.setTimeout?.(syncHeader,1200);
     syncHeader();
   }
+  if(root.UCVM_PAWS_DEMO_API)root.PAWS_YEAR_CONTEXT=Object.freeze({
+    selected(){const a=identity();return a?selectedYear||load().getPreferredYear(a):null;},
+    years(){return Object.keys(state().years);},
+    published(year){
+      const a=identity();
+      if(!a)return [];
+      const m=load(),s=m.getState();
+      if(!s.years[year])return [];
+      const names=new Map(s.faculty.map(f=>[f.id,f.name]));
+      return m.getTeaching(a,year).map(row=>({...row,assignments:row.assignments.map(item=>({...item,facultyName:names.get(item.facultyId)}))}));
+    },
+    select(year){
+      const a=actual();
+      load().setPreferredYear(a,year);
+      clearYearSelection();selectedYear=year;
+      syncHeader();
+    },
+    openCourse(year,code){open({year,tab:'courses'});selectedCode=code;render();}
+  });
   if(doc.readyState==='loading')doc.addEventListener('DOMContentLoaded',mount);else mount();
 })(typeof window==='undefined'?null:window);

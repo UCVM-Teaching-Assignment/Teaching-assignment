@@ -95,7 +95,8 @@ function createFacultyAvailabilityRepository(store) {
       const own = profile.facultyId === facultyId, privileged = isAdministratorRole(profile.baseRole) || own;
       const from = mode === 'upcoming' ? todayIso(store) : startDate, to = mode === 'range' ? endDate : '2099-12-31';
       const items = [];
-      for (const s of t.sessions) {
+      const teaching=store.annual?.rows()??t.sessions;
+      for (const s of teaching) {
         if (!s.assignments.some(a => a.facultyId === facultyId) || s.date < from || s.date > to) continue;
         items.push({ eventKey: `session:${s.id}`, kind: 'teaching', label: privileged ? `${s.courseCode} · ${s.sessionType} · ${s.topic}` : 'Teaching', startDate: s.date, endDate: s.date, startTime: hhmm(s.startTime), endTime: hhmm(s.endTime), availability: s.startTime ? 'busy' : 'time_unconfirmed', timeStatus: s.startTime ? 'verified' : 'unconfirmed', courseCode: privileged ? s.courseCode : null, sessionId: privileged ? s.id : null, detail: privileged ? s.room : null });
       }
@@ -117,20 +118,20 @@ function createFacultyAvailabilityRepository(store) {
       }
       const filtered = items.filter(i => kind === 'all' || i.kind === kind).sort((a, b) => String(a.startDate || '').localeCompare(String(b.startDate || '')) || a.eventKey.localeCompare(b.eventKey));
       const offset = Number(cursor || 0), page = filtered.slice(offset, offset + limit);
-      return { items: page, total: filtered.length, nextCursor: offset + page.length < filtered.length ? String(offset + page.length) : null, today: todayIso(store), coverage: { undatedSessions: t.sessions.filter(s => !s.startTime && s.assignments.some(a => a.facultyId === facultyId)).length, undatedRoles: t.roles.filter(r => r.facultyId === facultyId && !r.effectiveDate).length } };
+      return { items: page, total: filtered.length, nextCursor: offset + page.length < filtered.length ? String(offset + page.length) : null, today: todayIso(store), coverage: { undatedSessions: teaching.filter(s => !s.startTime && s.assignments.some(a => a.facultyId === facultyId)).length, undatedRoles: t.roles.filter(r => r.facultyId === facultyId && !r.effectiveDate).length } };
     }
   };
 }
 
 // Scheduling tasks are derived from the timetable on every read, like the
 // server procedure, with review state kept per issue.
-function detectTasks(store, academicYear) {
+function detectTasks(store, academicYear, working = false) {
   const t = store.tables, tasks = [];
   const add = (type, severity, session, facultyId, related = []) => {
     const issueKey = sha256Hex(`${type}|${session.id}|${facultyId || ''}|${related.map(r => r.id).join(',')}`);
-    tasks.push({ issueKey, facultyKey: facultyId, displayName: facultyId ? facultyName(store, facultyId) : null, courseCode: session.courseCode, sessionId: session.id, date: session.date, startTime: hhmm(session.startTime), endTime: hhmm(session.endTime), type, severity, evidenceVersion: sha256Hex(`${issueKey}|${session.updatedAtUtc}`), relatedSessions: related.map(r => ({ id: r.id, courseCode: r.courseCode, date: r.date, startTime: hhmm(r.startTime), endTime: hhmm(r.endTime) })) });
+    tasks.push({ issueKey, facultyKey: facultyId, displayName: facultyId ? facultyName(store, facultyId) : null, courseCode: session.courseCode, sessionId: session.id, date: session.date, startTime: hhmm(session.startTime), endTime: hhmm(session.endTime), type, severity, evidenceVersion: sha256Hex(JSON.stringify([issueKey,...[session,...related].map(row=>[row.updatedAtUtc,row.date,row.startTime,row.endTime])])), relatedSessions: related.map(r => ({ id: r.id, courseCode: r.courseCode, date: r.date, startTime: hhmm(r.startTime), endTime: hhmm(r.endTime) })) });
   };
-  const sessions = t.sessions.filter(s => s.academicYear === academicYear);
+  const sessions = (store.annual?.rows({year:academicYear,working,calendar:true}) ?? t.sessions).filter(s => s.academicYear === academicYear);
   const byFacultyDate = new Map();
   for (const s of sessions) {
     if (!s.startTime || !s.endTime) { add('calendar_time_unknown', 'Needs Review', s, s.assignments[0]?.facultyId || null); continue; }
@@ -158,7 +159,7 @@ function createSchedulingTaskRepository(store) {
   return {
     async list({ actorFirebaseUid, query }) {
       const profile = profileOf(store, actorFirebaseUid), admin = isAdministratorRole(profile.baseRole);
-      let tasks = detectTasks(store, query.academicYear).map(task => decorate(task, admin));
+      let tasks = detectTasks(store, query.academicYear,admin).map(task => decorate(task, admin));
       if (!admin) tasks = tasks.filter(task => task.facultyKey && task.facultyKey === profile.facultyId);
       const facets = { faculty: [...new Map(tasks.filter(x => x.facultyKey).map(x => [x.facultyKey, { facultyKey: x.facultyKey, displayName: x.displayName }])).values()], courses: [...new Set(tasks.map(x => x.courseCode))].sort().map(courseCode => ({ courseCode })) };
       const filtered = tasks
@@ -169,16 +170,18 @@ function createSchedulingTaskRepository(store) {
         .filter(x => !query.type || x.type === query.type)
         .filter(x => !query.reviewStatus || x.reviewStatus === query.reviewStatus)
         .sort((a, b) => a.date.localeCompare(b.date) || a.issueKey.localeCompare(b.issueKey));
-      const snapshotVersion = sha256Hex(JSON.stringify(filtered.map(x => x.issueKey + x.reviewStatus)));
-      const offset = query.cursor ? Number(query.cursor.split(':')[1]) : 0;
+      const snapshotVersion = sha256Hex(JSON.stringify([actorFirebaseUid,query.academicYear,query.start,query.end,query.undated,query.facultyKey,query.courseCode,query.type,query.reviewStatus,filtered.map(x=>[x.issueKey,x.evidenceVersion,x.reviewVersion])]));
+      const [snapshot,index]=(query.cursor||'').split(':');
+      const offset=query.cursor?Number(index):0;
+      if(query.cursor&&(snapshot!==snapshotVersion||offset>=filtered.length))throw sqlError(54310,'Scheduling tasks changed');
       const page = filtered.slice(offset, offset + (query.limit || 50));
-      return { tasks: page, total: filtered.length, snapshotVersion, nextCursor: offset + page.length < filtered.length ? `${snapshotVersion}:${offset + page.length}` : null, academicYears: [{ academicYear: store.tables.academicYear }], filters: facets, capabilities: { canReview: admin } };
+      return { tasks: page, total: filtered.length, snapshotVersion, nextCursor: offset + page.length < filtered.length ? `${snapshotVersion}:${offset + page.length}` : null, academicYears:[...new Set([store.tables.academicYear,...(store.annual?.years()??[])])].map(academicYear=>({academicYear})), filters: facets, capabilities: { canReview: admin } };
     },
     async review({ actorFirebaseUid, issueKey, academicYear, expectedEvidenceVersion, expectedReviewVersion, reviewStatus }) {
-      const task = detectTasks(store, academicYear).find(x => x.issueKey === issueKey);
-      if (!task) throw sqlError(53903, 'Task not found');
+      const task = detectTasks(store, academicYear,true).find(x => x.issueKey === issueKey);
+      if (!task) throw sqlError(54310, 'Task no longer exists');
       const current = reviews()[issueKey] || { status: 'Unreviewed', version: 1 };
-      if (task.evidenceVersion !== expectedEvidenceVersion || current.version.toString(16).padStart(16, '0') !== expectedReviewVersion) throw sqlError(53904, 'Changed');
+      if (task.evidenceVersion !== expectedEvidenceVersion || current.version.toString(16).padStart(16, '0') !== expectedReviewVersion) throw sqlError(54310, 'Task changed');
       reviews()[issueKey] = { status: reviewStatus, version: current.version + 1, by: actorFirebaseUid };
       store.commit();
       return decorate(task, true);

@@ -4,15 +4,16 @@
 // Beta server uses (server/src/domain/doe-calculator.js).
 const { resolveTeachingDoe, resolveRoleDoe, calculateSupervisionDoe } = require('../../../server/src/domain/doe-calculator.js');
 const { uuidFor, mulberry32 } = require('../ids.js');
-const { clone, sqlError } = require('./core.js');
+const { clone, sqlError, teachingRows } = require('./core.js');
 
 const RESERVE = { splitThreshold: 20, splitRatio: 0.5, highTeachingTraineeCeiling: 15, teachingFocusedTraineeCeiling: 20, rollingAverageYears: 3 };
 const SUPERVISION_KEYS = ['undergraduate', 'vetm506', 'fourthYearPreceptor', 'im', 'graduatePrimary', 'graduateCosupervisor', 'postdoctoral'];
 const CALC_KEYS = { undergraduate: 'undergraduate', fourthYearPreceptor: 'fourthYearPreceptor', graduatePrimary: 'graduatePrimary', graduateCosupervisor: 'graduateCosupervisor', postdoctoral: 'postdoctoral' };
 
 // Seven supervision counts per faculty, in the trainee-service column order.
-function traineeRows(store) {
+function traineeRows(store, academicYear) {
   const t = store.tables;
+  if(academicYear!==t.academicYear)return t.extra.traineesByYear?.[academicYear]??[];
   if (!t.extra.trainees) {
     const rand = mulberry32(5065);
     t.extra.trainees = t.faculty.filter(row => row.active).map((member, index) => {
@@ -131,11 +132,11 @@ function createDoePolicyRepository(store) {
 function worksheetSources(store, academicYear, facultyId = null) {
   const t = store.tables;
   const active = policies(store).versions.find(v => v.version.academicYear === academicYear && v.version.status === 'active');
-  const trainees = new Map(traineeRows(store).map(row => [row.facultyId, row]));
+  const trainees = new Map(traineeRows(store,academicYear).map(row => [row.facultyId, row]));
   const manual = store.bag('manualDoe', () => []);
   return t.faculty.filter(row => row.active && (!facultyId || row.facultyId === facultyId)).map(member => {
     const lines = [];
-    for (const session of t.sessions) {
+    for (const session of teachingRows(store,{year:academicYear})) {
       if (session.academicYear !== academicYear) continue;
       for (const a of session.assignments.filter(x => x.facultyId === member.facultyId)) {
         const resolved = resolveTeachingDoe({ ...a, sessionType: session.sessionType });
@@ -150,7 +151,7 @@ function worksheetSources(store, academicYear, facultyId = null) {
       lines.push({ lineId: row.assignmentId, assignmentFactId: row.assignmentId, sourceEntityId: row.assignmentId, sourceEntityType: 'manual_doe_assignment', category: 'role', roleType: row.roleType, scopeText: row.scopeText, courseCode: row.courseCode || '', subjectKey: row.subjectKey || '', resultDoe: row.doeValue, status: 'manual', doeSource: 'manual_adjustment', active: true, revision: row.revision, notes: row.notes || '', calculatedAt: row.updatedAtUtc, calculationText: 'Negotiated manual adjustment; additive to existing DOE.', reference: { title: 'Administrator-entered negotiated DOE' } });
     }
     const trainee = trainees.get(member.facultyId);
-    if (trainee) lines.push({ lineId: uuidFor(`supervision:${member.facultyId}`), sourceEntityId: uuidFor(`supervision:${member.facultyId}`), sourceEntityType: 'supervision_source_snapshot', category: 'supervision', activityType: 'trainee_supervision', scopeText: '# Trainees · current-year source snapshot', resultDoe: supervisionDoe(trainee.counts), status: 'source_snapshot', calculatedAt: '2026-09-01T15:00:00.000Z', facts: { counts: trainee.counts }, reference: { title: 'Trainee supervision 2026-27 (synthetic)' } });
+    if (trainee) lines.push({ lineId: uuidFor(`supervision:${member.facultyId}`), sourceEntityId: uuidFor(`supervision:${member.facultyId}`), sourceEntityType: 'supervision_source_snapshot', category: 'supervision', activityType: 'trainee_supervision', scopeText: '# Trainees · '+academicYear+' source snapshot', resultDoe: supervisionDoe(trainee.counts), status: 'source_snapshot', calculatedAt: academicYear===t.academicYear?'2026-09-01T15:00:00.000Z':trainee.calculatedAt??null, facts: { counts: trainee.counts }, reference: { title: 'Trainee supervision '+academicYear+' (synthetic)' } });
     const target = t.targets.find(row => row.facultyId === member.facultyId && row.academicYear === academicYear && row.active);
     return {
       facultyId: member.facultyId, displayName: member.displayName, stream: member.stream, facultyActive: member.active, academicYear, policyStatus: 'consistent',
