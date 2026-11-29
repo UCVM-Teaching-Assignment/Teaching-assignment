@@ -388,7 +388,8 @@
       return clone(session);
     }
     function finalizeCourse(a,year,code){business(a);editable(year);const row=annual(year,code);row.finalizedRevision=row.revision;logged('course_finalized',a,year,{code:row.code,revision:row.revision});return row.revision}
-    function publishCourse(a,year,code){who(a);editable(year);const row=annual(year,code);if(!canPublish(a,year,row))invalid('Course publisher scope permission required');
+    function publishCourse(a,year,code,expectedRevision){who(a);editable(year);const row=annual(year,code);if(!canPublish(a,year,row))invalid('Course publisher scope permission required');
+      if(expectedRevision!==undefined&&row.revision!==expectedRevision)invalid('Working revision changed after review. Review the latest version and confirm again.');
       if(row.finalizedRevision!==row.revision)invalid('Current Working revision is not finalized');
       if(currentRelease(row)?.revision===row.revision)invalid('No changes: Working revision already published');
       const review=previewPublication(a,year,code);

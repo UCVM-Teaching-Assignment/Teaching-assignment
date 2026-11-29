@@ -69,6 +69,25 @@ test('Working is visible to office Calendar and Work Queue, formal publication r
   assert.deepEqual([denied.status,denied.jsonBody.error.code],[409,'USE_ANNUAL_WORKSPACE']);
 });
 
+test('a confirmed publication cannot release a different finalized Working revision',()=>{
+  const {model,storage,code,first}=fixture();
+  const m=model();
+  m.createYear(owner,next);
+  m.addCourse(owner,next,code);
+  m.addSession(owner,next,code,session(first.facultyId,next));
+  m.finalizeCourse(owner,next,code);
+  const reviewed=m.previewPublication(owner,next,code);
+  m.addSession(owner,next,code,session(first.facultyId,next,{date:'2027-11-10'}));
+  m.finalizeCourse(owner,next,code);
+  const before=storage.getItem(STORAGE_KEY);
+  assert.throws(()=>m.publishCourse(owner,next,code,reviewed.sourceRevision),/Working revision changed after review/);
+  assert.equal(storage.getItem(STORAGE_KEY),before);
+  assert.deepEqual(m.getTeaching(owner,next),[]);
+  const latest=m.previewPublication(owner,next,code);
+  const release=m.publishCourse(owner,next,code,latest.sourceRevision);
+  assert.deepEqual([release.version,release.sessions.length],[1,2]);
+});
+
 test('publication preserves unrelated DOE, and its preview matches the saved change',()=>{
   const {model,code,first,second}=fixture();
   const m=model();m.addCourse(owner,current,code);m.addSession(owner,current,code,session(first.facultyId,current));

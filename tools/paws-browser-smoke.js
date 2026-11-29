@@ -240,6 +240,41 @@ async function verifyAdfadOfficeWorkflow(action){
    if(workbook.bytes[0]!==0x50||workbook.bytes[1]!==0x4b)throw Error('Excel workbook was not generated');
    click('[data-my-office-view=courses]');
   }
+  if(action==='publish'){
+   const year='2027-28',course=()=>Object.values(current().annual[year])[0];
+   const status=()=>dialog.querySelector('[role=status]')?.textContent||'';
+   const runAction=async name=>{
+    const button=dialog.querySelector('[data-my-action="'+name+'"]');
+    if(!button||button.disabled)throw Error('Publication control unavailable: '+name);
+    button.click();
+    for(let i=0;i<40&&button.isConnected;i++)await new Promise(resolve=>setTimeout(resolve,25));
+    if(button.isConnected)throw Error('Publication action did not finish: '+name);
+   };
+   click('[data-my-tab=courses]');
+   await runAction('finalize');
+   await runAction('review-publish');
+   const storageKey=window.PAWS_MULTI_YEAR_DEMO_MODEL.STORAGE_KEY;
+   const before=localStorage.getItem(storageKey);
+   const summary=()=>window.UCVM_PAWS_DATA.dashboardSummary({academicYear:year});
+   if((await summary()).sessionCount!==0||window.PAWS_YEAR_CONTEXT.published(year).length)throw Error('Unpublished teaching leaked');
+   const confirm=window.confirm;
+   let nativeDialogs=0;
+   window.confirm=()=>{nativeDialogs++;return false;};
+   try {
+    await runAction('publish-confirm');
+    if(!dialog.querySelector('[data-my-action=publish-commit]')||status().includes('Updated')||localStorage.getItem(storageKey)!==before)throw Error('Opening confirmation reported or saved a publication');
+    await runAction('publish-cancel');
+    if(!status().includes('Publication cancelled')||localStorage.getItem(storageKey)!==before)throw Error('Cancel reported success or saved a release');
+    await runAction('publish-confirm');
+    await runAction('publish-commit');
+    const releases=course().published;
+    if(nativeDialogs||releases.length!==1||releases[0].revision!==2||releases[0].sessions.length!==1||
+       !status().includes('Published v1')||!dialog.textContent.includes('Working revision 2 · Confirmed v1 · Published v1'))throw Error('Saved version was not shown');
+    const published=window.PAWS_YEAR_CONTEXT.published(year);
+    if((await summary()).sessionCount!==1||published.length!==1||
+       published[0].topic!=='Synthetic Office acceptance')throw Error('Published teaching did not reach downstream readers');
+   }finally{window.confirm=confirm;}
+  }
   if(!dialog?.open)throw Error('Office dialog closed unexpectedly');
   const viewport=document.documentElement.clientWidth,rect=dialog.getBoundingClientRect();
   if(rect.left<0||rect.right>viewport+1)throw Error('Office workspace exceeds viewport');
@@ -269,6 +304,7 @@ async function officeWorkflowSmoke(cdp){
  await run('resize');
  await capture('office-confirmed-narrow');
  await cdp.send('Emulation.clearDeviceMetricsOverride');
+ await run('publish');
 }
 
 async function main(){
