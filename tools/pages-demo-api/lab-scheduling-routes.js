@@ -4,7 +4,7 @@ const {createLabResourceReservations}=require('./lab-resource-reservations');
 const ROOT='/api/v1/lab-scheduling';
 const clone=value=>JSON.parse(JSON.stringify(value));
 function createLabRoutes({store,verify,findUser,calculateDoe,annualState}={}){
- const getAnnual=annualState||(()=>{try{return JSON.parse(globalThis.localStorage?.getItem('paws-multi-year-demo-v1')||'null')}catch(_){return null}});
+ const getAnnual=annualState||store.annual?.snapshot||(()=>{try{return JSON.parse(globalThis.localStorage?.getItem('paws-multi-year-demo-v1')||'null')}catch(_){return null}});
  const service=createLabService({store,annualState:getAnnual});
  const resources=createLabResourceReservations({store,labService:service});
  const reply=(status,jsonBody)=>({status,jsonBody,headers:{'Cache-Control':'no-store'}});

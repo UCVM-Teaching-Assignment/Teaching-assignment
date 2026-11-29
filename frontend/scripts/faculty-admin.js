@@ -38,7 +38,8 @@
     historyView=window.PAWS_CHANGE_HISTORY.mount($('faculty-history-content'),{api:UCVM_PAWS_DATA,scope:'dashboard',academicYear:currentAcademicYear()});
     $('faculty-history-dialog').showModal();
   }
-  let currentUser = null, authGeneration = 0;
+  let currentUser = null, authGeneration = 0, dashboardLoad=0;
+  const selectedDemoYear=()=>window.PAWS_YEAR_CONTEXT?.selected()||null;
   let faculty = [];
   let activeFaculty = [];
   const afcForms=window.PAWS_AFC_FORMS?.createRecordAttachment({api:UCVM_PAWS_DATA,host:$('afc-form-documents'),getUser:()=>currentUser,getFacultyId:()=>String($('afc-faculty')?.value||'')});
@@ -94,19 +95,19 @@
   }
 
   async function loadAdminDashboard() {
-    const g=authGeneration;
+    const g=authGeneration,request=++dashboardLoad,academicYear=selectedDemoYear();
     const started = typeof performance?.now === 'function' ? performance.now() : 0;
     setDashboardLoading(true);
     try {
       const [summary, rows, activeRows, canWrite, doeGates] = await Promise.all([
-        UCVM_PAWS_DATA.dashboardSummary(),
-        UCVM_PAWS_DATA.dashboardFaculty({ status: facultyStatus }),
-        facultyStatus === 'active' ? Promise.resolve(null) : UCVM_PAWS_DATA.dashboardFaculty({ status: 'active' }),
+        UCVM_PAWS_DATA.dashboardSummary({academicYear}),
+        UCVM_PAWS_DATA.dashboardFaculty({ academicYear, status: facultyStatus }),
+        facultyStatus === 'active' ? Promise.resolve(null) : UCVM_PAWS_DATA.dashboardFaculty({ academicYear, status: 'active' }),
         UCVM_PAWS_DATA.refreshFacultyAdminWriteCapabilities?.() ?? false,
         UCVM_PAWS_DATA.refreshDoeWriteCapabilities?.() ?? {},
         UCVM_PAWS_DATA.refreshAfcRecordWriteCapabilities?.() ?? {}
       ]);
-      if(g!==authGeneration)return;
+      if(g!==authGeneration||request!==dashboardLoad)return;
       dashboardSummary = summary && typeof summary === 'object' && !Array.isArray(summary) ? summary : {};
       facultyAdminWriteEnabled = canWrite === true;
       facultyManagement?.refreshWriteControls?.();
@@ -120,7 +121,7 @@
       updateFilters(); populateAfcFacultyOptions(); updateKpis(); updateStatus(); renderActiveTab();
       void loadLookupMetrics();
       pawsTimingLog('summary+faculty', started);
-    } catch (error) { if(g!==authGeneration)return; console.error(error); markDashboardUnavailable(dashboardAuthFailureMessage(error)); }
+    } catch (error) { if(g!==authGeneration||request!==dashboardLoad)return; console.error(error); markDashboardUnavailable(dashboardAuthFailureMessage(error)); }
   }
 
   function dashboardRawRole(value) { return String((value && typeof value === 'object' ? value.role : value) || '').toLowerCase(); }
@@ -132,17 +133,17 @@
   function isSelfServiceProfile(p){return ['faculty','hicc','visc'].includes(String(p?.role||'').toLowerCase())}
 
   async function loadSelfFaculty(facultyId) {
-    const g=authGeneration;
+    const g=authGeneration,request=++dashboardLoad,academicYear=selectedDemoYear();
     if (!facultyId) throw new Error('Your account is not linked to a faculty profile. Please contact ADFA.');
-    const rows = await UCVM_PAWS_DATA.dashboardFaculty();
-    if(g!==authGeneration)return;
+    const rows = await UCVM_PAWS_DATA.dashboardFaculty({academicYear});
+    if(g!==authGeneration||request!==dashboardLoad)return;
     const own = (Array.isArray(rows) ? rows : []).map(r => rosterRecord(r)).find(r => String(r.facultyId).toLowerCase()===String(facultyId).toLowerCase());
     if (!own) throw new Error('Your linked faculty profile could not be found. Please contact ADFA.');
     faculty = [own]; selectedId = own.__id;
     const cached = detailCache.get(String(facultyId));
     if (cached) { selectedDetail = cached; renderApiDetail(cached); return; }
-    const detail = await UCVM_PAWS_DATA.dashboardFacultyById(facultyId);
-    if(g!==authGeneration)return;
+    const detail = await UCVM_PAWS_DATA.dashboardFacultyById(facultyId,{academicYear});
+    if(g!==authGeneration||request!==dashboardLoad)return;
     detailCache.set(String(facultyId), detail); selectedDetail = detail; renderApiDetail(detail);
   }
 
@@ -151,7 +152,7 @@
     afcForms?.clear();
     cccReplace?.clear();
     selfMode = true; document.body.classList.add('faculty-self-mode'); installSelfModeStyles();
-    currentUser = { uid: user.uid, email: user.email || '', name: facultyName(profile, user.displayName || user.email || 'Faculty'), role: profile.role };
+    currentUser = { uid: user.uid, email: user.email || '', name: facultyName(profile, user.displayName || user.email || 'Faculty'), role: profile.role,facultyId:profile.facultyId };
     $('admin-chip').textContent = `${currentUser.name} · ${dashboardRoleLabel(profile.role)}`; $('user-management-link')?.classList.add('hidden'); $('afc-records-tab')?.classList.add('hidden');
     const heading = document.querySelector('.headline h1'), copy = document.querySelector('.headline p');
     if (heading) heading.textContent = 'My Faculty Profile';
@@ -202,7 +203,16 @@
     for(const id of ['result-list','profile-pane','summary-body','roles-body','doe-overview-body','afc-records-body'])if($(id))$(id).textContent='';
   }
 
+  function refreshDashboardYear(){
+    if(!currentUser)return;
+    invalidateFacultyDetails();
+    for(const key of Object.keys(aggregateCache))aggregateCache[key]=null;
+    if(selfMode)void loadSelfFaculty(currentUser.facultyId).catch(error=>markDashboardUnavailable(dashboardAuthFailureMessage(error)));
+    else void loadAdminDashboard();
+  }
   function bindUI() {
+    window.addEventListener('paws-academic-year-changed',refreshDashboardYear);
+    window.addEventListener('paws-annual-schedule-changed',refreshDashboardYear);
     on($('faculty-history-btn'),'click',openHistory);
     on($('faculty-history-close'),'click',closeHistory);
     on($('faculty-history-dialog'),'close',()=>{historyView?.destroy();historyView=null;});
@@ -287,27 +297,27 @@
   }
 
   async function loadTeachingSummary() {
-    const g=authGeneration;
+    const g=authGeneration,request=dashboardLoad,academicYear=currentAcademicYear();
     if (aggregateCache.teachingSummary) { renderTeachingSummary(); return; }
     const body = $('summary-body'); if (body) body.innerHTML = '<tr><td colspan="12" class="empty">Loading teaching summary…</td></tr>';
-    try { const rows=await UCVM_PAWS_DATA.dashboardTeachingSummary(); if(g!==authGeneration)return; aggregateCache.teachingSummary=rows; renderTeachingSummary(); }
-    catch (error) { if(g!==authGeneration)return; if (body) body.innerHTML = `<tr><td colspan="12" class="empty">${esc(detailFailureMessage(error))}</td></tr>`; }
+    try { const rows=await UCVM_PAWS_DATA.dashboardTeachingSummary({academicYear}); if(g!==authGeneration||request!==dashboardLoad)return; aggregateCache.teachingSummary=rows; renderTeachingSummary(); }
+    catch (error) { if(g!==authGeneration||request!==dashboardLoad)return; if (body) body.innerHTML = `<tr><td colspan="12" class="empty">${esc(detailFailureMessage(error))}</td></tr>`; }
   }
 
   async function loadRoles() {
-    const g=authGeneration;
+    const g=authGeneration,request=dashboardLoad,academicYear=currentAcademicYear();
     if (aggregateCache.roles) { renderRoles(); return; }
     const body = $('roles-body'); if (body) body.innerHTML = '<tr><td colspan="14" class="empty">Loading roles…</td></tr>';
-    try { const rows=await UCVM_PAWS_DATA.dashboardRoles(); if(g!==authGeneration)return; aggregateCache.roles=rows; fillRoleFilter(); renderRoles(); }
-    catch (error) { if(g!==authGeneration)return; if (body) body.innerHTML = `<tr><td colspan="14" class="empty">${esc(detailFailureMessage(error))}</td></tr>`; }
+    try { const rows=await UCVM_PAWS_DATA.dashboardRoles({academicYear}); if(g!==authGeneration||request!==dashboardLoad)return; aggregateCache.roles=rows; fillRoleFilter(); renderRoles(); }
+    catch (error) { if(g!==authGeneration||request!==dashboardLoad)return; if (body) body.innerHTML = `<tr><td colspan="14" class="empty">${esc(detailFailureMessage(error))}</td></tr>`; }
   }
 
   async function loadDoeOverview() {
-    const g=authGeneration;
+    const g=authGeneration,request=dashboardLoad,academicYear=currentAcademicYear();
     if (aggregateCache.doeOverview) { renderDoeOverview(); return; }
     const body = $('doe-overview-body'); if (body) body.innerHTML = '<div class="empty">Loading DOE overview…</div>';
-    try { const rows=await UCVM_PAWS_DATA.dashboardDoeOverview(); if(g!==authGeneration)return; aggregateCache.doeOverview=rows; renderDoeOverview(); }
-    catch (error) { if(g!==authGeneration)return; if (body) body.innerHTML = `<div class="empty">${esc(detailFailureMessage(error))}</div>`; }
+    try { const rows=await UCVM_PAWS_DATA.dashboardDoeOverview({academicYear}); if(g!==authGeneration||request!==dashboardLoad)return; aggregateCache.doeOverview=rows; renderDoeOverview(); }
+    catch (error) { if(g!==authGeneration||request!==dashboardLoad)return; if (body) body.innerHTML = `<div class="empty">${esc(detailFailureMessage(error))}</div>`; }
   }
 
   const AFC_REASON_LABELS = Object.freeze({ university_travel: 'University Travel', vacation: 'Vacation', rsl: 'RSL', medical: 'Medical', mat: 'MAT', special: 'Special', other: 'Other' });
@@ -378,7 +388,7 @@
   function submitAfcRecord(event) { return afcSingleActions.submit(event); }
 
   function updateFilters() { fillSelect('filter-rank', unique('rank'), 'All ranks'); }
-  function updateStatus() { const summary = dashboardSummary || {}, show = key => present(summary[key]) ? summary[key] : '—'; const status = $('sync-status'); if (status) status.textContent = `Faculty ${faculty.length} · sessions ${show('sessionCount')} · assignments ${show('assignmentCount')} · roles ${show('roleAssignmentCount')} · HICC ${show('hiccCount')} · VISC ${show('viscCount')} · AFC ${show('afcRecordCount')} · check needed ${show('checkNeededCount')}`; const note = $('summary-load-note'); if (note) note.textContent = `VetMed-Ops summary · academic year ${summary.academicYear || 'current'}`; }
+  function updateStatus() { const summary = dashboardSummary || {}, show = key => present(summary[key]) ? summary[key] : '—'; const status = $('sync-status'); if (status) status.textContent = `Faculty ${faculty.length} · sessions ${show('sessionCount')} · assignments ${show('assignmentCount')} · roles ${show('roleAssignmentCount')} · HICC ${show('hiccCount')} · VISC ${show('viscCount')} · AFC ${show('afcRecordCount')} · check needed ${show('checkNeededCount')}`; const note = $('summary-load-note'); if (note) note.textContent = window.PAWS_YEAR_CONTEXT ? `Published Teaching summary · academic year ${summary.academicYear || 'current'}` : `VetMed-Ops summary · academic year ${summary.academicYear || 'current'}`; }
   function updateKpis() { const summary = dashboardSummary || {}; const set = (id, key) => { const node = $(id); if (node) node.textContent = present(summary[key]) ? String(summary[key]) : '—'; }; [['kpi-total', 'activeFacultyCount'], ['kpi-sessions', 'sessionCount'], ['kpi-assignments', 'assignmentCount'], ['kpi-courses', 'courseCount'], ['kpi-roles', 'roleAssignmentCount'], ['kpi-hicc', 'hiccCount'], ['kpi-visc', 'viscCount'], ['kpi-afc', 'afcRecordCount'], ['kpi-grid', 'gridPositionableCount'], ['kpi-check', 'checkNeededCount']].forEach(([id, key]) => set(id, key)); }
 
   async function loadLookupMetrics() {
@@ -496,7 +506,7 @@
 
   function renderFacultyAfc(records) { return window.UCVM_AFC_RECORDS.profileAfc(records,{selfMode,renderPdf:window.PAWS_AFC_FORMS?.documentAction}); }
 
-  function currentAcademicYear() { return text(dashboardSummary?.academicYear || ''); }
+  function currentAcademicYear() { return text(selectedDemoYear() || dashboardSummary?.academicYear || ''); }
   function otherWorkAcademicYear() { return currentAcademicYear() || text(selectedDetail?.academicYear); }
   function doeValue(value) { return number(value) === null ? 'Needs Review' : `${Number(value).toFixed(2)}%`; }
   function loadDetailDoeWorksheet(facultyId, academicYear) {

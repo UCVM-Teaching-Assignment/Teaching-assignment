@@ -25,6 +25,7 @@ function sessionView(store, session, { includeAssignmentTargets = false, include
   const names = session.assignments.map(row => facultyName(store, row.facultyId) || row.sourceFacultyName).filter(Boolean);
   const out = {
     id: session.id, academicYear: session.academicYear, curriculumYear: session.curriculumYear,
+    ...(session.annualWorkspace ? {annualWorkspace:true} : {}),
     courseCode: session.courseCode, courseName: session.courseName, topic: session.topic,
     sessionType: session.sessionType, date: session.date, startTime: session.startTime, endTime: session.endTime,
     room: session.sessionType==='LAB'?(function(){
@@ -84,9 +85,21 @@ function createUserRepository(store) {
   }};
 }
 
+function teachingRows(store, options) {
+  return store.annual ? store.annual.rows(options) : store.tables.sessions;
+}
+
 function createSessionRepository(store) {
   const t = () => store.tables;
-  const find = id => t().sessions.find(row => row.id === id);
+  const checkWriter = (year,code) => {
+    if(store.annual?.readOnly(year,code))throw sqlError(59069,'Open Academic Years to edit this course.');
+  };
+  const find = id => {
+    const row=t().sessions.find(session=>session.id===id);
+    if(row)checkWriter(row.academicYear,row.courseCode);
+    else if(store.annual?.rows({working:true}).some(session=>session.id===id&&session.annualWorkspace))throw sqlError(59069,'Open Academic Years to edit this course.');
+    return row;
+  };
   const academicYearOk = (year, date) => { const m = /^(\d{4})-(\d{2})$/.exec(year || ''); return m && date >= `${m[1]}-05-01` && date < `${Number(m[1]) + 1}-05-01`; };
   const course = code => t().courses.find(row => row.courseCode.toUpperCase() === String(code || '').trim().toUpperCase());
   function recordSessionChange(sessionId, action, before, after, actorFirebaseUid, actorName) {
@@ -101,8 +114,8 @@ function createSessionRepository(store) {
     });
   }
   const repo = {
-    async list({ start = null, end = null, facultyId = null, academicYear = null, includeAssignmentTargets = false, includeUnresolvedAssignmentLabels = false, viewerFacultyId = null } = {}) {
-      return t().sessions
+    async list({ start = null, end = null, facultyId = null, academicYear = null, includeAssignmentTargets = false, includeUnresolvedAssignmentLabels = false, viewerFacultyId = null, working = false } = {}) {
+      return teachingRows(store,{year:academicYear,working,calendar:true})
         .filter(row => academicYear === null || row.academicYear === academicYear)
         .filter(row => !(start && end) || (row.date >= start && row.date < end))
         .filter(row => !facultyId || row.assignments.some(a => a.facultyId === facultyId))
@@ -112,6 +125,7 @@ function createSessionRepository(store) {
       const session = find(sessionId);
       if (!session) return null;
       if (patch.courseCode !== undefined && !course(patch.courseCode)) throw sqlError(51243, 'Course not found');
+      if(patch.courseCode!==undefined)checkWriter(session.academicYear,course(patch.courseCode).courseCode);
       if (patch.date !== undefined && !academicYearOk(session.academicYear, patch.date)) throw sqlError(51245, 'Date outside year');
       if(patch.date !== undefined)activation.assertCanReschedule(store,session,patch.date);
       const before = clone(session);
@@ -125,6 +139,7 @@ function createSessionRepository(store) {
     async createNew({ session, actorFirebaseUid, actorName = null } = {}) {
       const c = course(session.courseCode);
       if (!c) throw sqlError(51251, 'Course not found');
+      checkWriter(session.academicYear,c.courseCode);
       const id = uuidFor(`session:new:${session.courseCode}:${session.date}:${session.startTime}:${Date.now()}:${Math.random()}`);
       const row = { id, academicYear: session.academicYear, curriculumYear: String(session.curriculumYear), courseCode: c.courseCode, courseName: c.courseName, topic: session.topic, sessionType: session.sessionType, date: session.date, startTime: session.startTime.length === 5 ? session.startTime + ':00' : session.startTime, endTime: session.endTime.length === 5 ? session.endTime + ':00' : session.endTime, room: session.room || null, updatedAtUtc: store.nowIso(), assignments: [] };
       row.assignments = buildAssignments(id, row.sessionType, row.startTime, row.endTime, session.assignments, row.date);
@@ -136,6 +151,7 @@ function createSessionRepository(store) {
     async createBatch({ requestId, sessions, actorFirebaseUid, actorName = null } = {}) {
       const done = store.bag('sessionBatches', () => ({}));
       if (done[requestId]) return done[requestId].map(row => ({ ...row, idempotentReplay: true }));
+      for(const session of sessions)checkWriter(session.academicYear,course(session.courseCode)?.courseCode);
       const created = [];
       for (const session of sessions) created.push(await repo.createNew({ session, actorFirebaseUid, actorName }));
       done[requestId] = created;
@@ -157,7 +173,7 @@ function createSessionRepository(store) {
 
 function teachingAssignmentsFor(store, facultyId, year) {
   const rows = [];
-  for (const session of store.tables.sessions) {
+  for (const session of teachingRows(store,{year})) {
     if (session.academicYear !== year) continue;
     for (const a of session.assignments) {
       if (a.facultyId !== facultyId) continue;
@@ -211,7 +227,7 @@ function createDashboardRepository(store) {
     },
     async summary({ academicYear: year, facultyId = null } = {}) {
       const resolvedYear = resolveAcademicYear(year);
-      const sessions = t().sessions.filter(row => row.academicYear === resolvedYear && (!facultyId || row.assignments.some(a => a.facultyId === facultyId)));
+      const sessions = teachingRows(store,{year:resolvedYear}).filter(row => row.academicYear === resolvedYear && (!facultyId || row.assignments.some(a => a.facultyId === facultyId)));
       const roles = rolesFor(resolvedYear).filter(row => !facultyId || row.facultyId === facultyId);
       return {
         academicYear: resolvedYear,
@@ -229,6 +245,7 @@ function createDashboardRepository(store) {
     },
     async faculty({ academicYear: year, search = null, limit = 500, facultyId = null, status = 'active' } = {}) {
       const resolvedYear = resolveAcademicYear(year);
+      const sessions=teachingRows(store,{year:resolvedYear});
       if (!['active', 'pending', 'inactive', 'all'].includes(status)) throw new Error('Invalid Faculty status filter');
       return t().faculty
         .filter(row => status === 'all' || activation.facultyStatus(row,store.now()) === status)
@@ -238,7 +255,7 @@ function createDashboardRepository(store) {
         .slice(0, limit || 500)
         .map(row => ({
           facultyId: row.facultyId, preferredFirstName: row.preferredFirstName, preferredLastName: row.preferredLastName, displayName: row.displayName, ucid: row.ucid, email: row.email, recordType: row.recordType, stream: row.stream, rank: row.rank, fte: row.fte, reportsToFacultyId: row.reportsToFacultyId || '', reportsToName: facultyName(store, row.reportsToFacultyId), active: activation.effectiveActive(row,store.now()), administrativeActive: row.active === true, activationDate: row.activationDate || null, updatedAtUtc: row.updatedAtUtc, teachingArea: row.profile.teachingArea, professionalCategory: row.profile.professionalCategory,
-          sessionCount: t().sessions.filter(s => s.academicYear === resolvedYear && s.assignments.some(a => a.facultyId === row.facultyId)).length,
+          sessionCount: sessions.filter(s => s.academicYear === resolvedYear && s.assignments.some(a => a.facultyId === row.facultyId)).length,
           roleCount: rolesFor(resolvedYear).filter(r => r.facultyId === row.facultyId).length,
           afcCount: t().afcRecords.filter(a => a.facultyId === row.facultyId).length,
           jointAppointmentCount: 0
@@ -342,4 +359,4 @@ function createDashboardRepository(store) {
   };
 }
 
-module.exports = { createUserRepository, createSessionRepository, createDashboardRepository, teachingAssignmentsFor, roleView, afcView, checkNeeded, facultyName, clone, like, sqlError, GRID_START };
+module.exports = { teachingRows, createUserRepository, createSessionRepository, createDashboardRepository, teachingAssignmentsFor, roleView, afcView, checkNeeded, facultyName, clone, like, sqlError, GRID_START };

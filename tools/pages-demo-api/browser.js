@@ -18,7 +18,15 @@ const { Buffer } = require('buffer');
   const search = new URLSearchParams(root.location?.search || '');
   const store = createStore({ storage: root.localStorage, autoLoadFixture: !search.has('emptyCalendar') });
   store.accountOverlay = uid => { try { return root.UCVM_PAGES_DEMO && typeof root.UCVM_PAGES_DEMO.account === 'function' ? root.UCVM_PAGES_DEMO.account(uid) : null; } catch (_) { return null; } };
+  const annual = require('./annual-workspace').connectAnnualWorkspace(store, root.localStorage);
+  store.annual = annual;
   const route = createDemoRuntime(store);
+  const workspaceLock = require('../../frontend/scripts/multi-year-demo-model').STORAGE_KEY;
+  function readOrWrite(request) {
+    const run=()=>{store.sync();return route(request);};
+    return request.method!=='GET'&&request.method!=='HEAD'&&root.navigator?.locks
+      ?root.navigator.locks.request(workspaceLock,run):run();
+  }
   const nativeFetch = root.fetch.bind(root);
   const origin = () => { const value = root.PAWS_API_ORIGIN_CONFIG && root.PAWS_API_ORIGIN_CONFIG.apiOrigin; try { return value ? new URL(value).origin : null; } catch (_) { return null; } };
 
@@ -66,7 +74,7 @@ const { Buffer } = require('buffer');
     if (needsExcel(new URL(request.url))) { try { await ensureExcel(); } catch (error) { console.error('[PAWS Frontend Demo] Excel support', error); } }
     try {
       // Mirrors the University HTTP host: method and body pass through unchanged.
-      const result = await route(new Request('https://pages-demo.invalid' + new URL(request.url).pathname + new URL(request.url).search, { method: request.method, headers: request.headers, body: ['GET', 'HEAD'].includes(request.method) ? undefined : await request.arrayBuffer() }));
+      const result = await readOrWrite(new Request('https://pages-demo.invalid' + new URL(request.url).pathname + new URL(request.url).search, { method: request.method, headers: request.headers, body: ['GET', 'HEAD'].includes(request.method) ? undefined : await request.arrayBuffer() }));
       // Lets page widgets (for example the Demo session count) refresh after a saved change.
       if (!['GET', 'HEAD'].includes(request.method) && Number(result && result.status) < 400 && typeof root.dispatchEvent === 'function' && typeof root.CustomEvent === 'function') root.dispatchEvent(new root.CustomEvent('paws-demo-data-changed', { detail: { method: request.method, path } }));
       return toResponse(result);

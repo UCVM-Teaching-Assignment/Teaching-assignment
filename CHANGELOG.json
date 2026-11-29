@@ -2,6 +2,18 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "date": "2026-11-29",
+      "pr": 126,
+      "title": "Keep academic-year scheduling and publication consistent",
+      "changes": [
+        "Calendar, Faculty Dashboard, Teaching Assignments and Work Queue follow the selected academic year with explicit working and published views.",
+        "Annual publication protects newer timetable edits and leaves unrelated teaching DOE unchanged. Saving a preferred year no longer overwrites course work.",
+        "Course publication uses an on-page confirmation and displays the version only after it is saved.",
+        "After an annual course takes ownership, LAB reads the current schedule and older SWAP and bulk writers cannot write to the retired source.",
+        "Pages CI verifies candidate changes before review and publishes the tested merge into the shared Testing site."
+      ]
+    },
+    {
       "date": "2026-11-26",
       "pr": 125,
       "title": "List Faculty by name in the Testing Role Tester",

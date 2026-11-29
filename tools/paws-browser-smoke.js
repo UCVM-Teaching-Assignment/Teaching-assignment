@@ -194,7 +194,7 @@ async function verifyAdfadOfficeWorkflow(action){
    if(!button)throw Error('Control unavailable: '+selector);
    button.click();
   };
-  const submit=(name,values)=>{
+  const submit=async (name,values)=>{
    const form=dialog.querySelector('form[data-my-form="'+name+'"]');
    if(!form)throw Error('Form unavailable: '+name);
    for(const [key,value] of Object.entries(values)){
@@ -204,6 +204,8 @@ async function verifyAdfadOfficeWorkflow(action){
    }
    if(!form.checkValidity())throw Error('Office form failed input validation: '+name);
    form.requestSubmit();
+   for(let i=0;i<40&&form.isConnected;i++)await new Promise(resolve=>setTimeout(resolve,25));
+   if(form.isConnected)throw Error('Office form did not finish: '+name);
    const message=dialog.querySelector('[role=status]')?.textContent||'';
    if(dialog.textContent.includes('Open the Demo to')||message.startsWith('Provide '))throw Error(message);
   };
@@ -212,24 +214,24 @@ async function verifyAdfadOfficeWorkflow(action){
    click('[data-my-tab=courses]');
    const code=dialog.querySelector('[data-my-form=add-course] select')?.value;
    if(!code)throw Error('Synthetic Course catalog missing');
-   submit('add-course',{code});
+   await submit('add-course',{code});
    const people=dialog.querySelector('[data-my-form=add-session] select[name=facultyId]');
    const id=people?.options[1]?.value;
    if(!id)throw Error('Synthetic Faculty fixture missing');
-   submit('add-session',{date:'2027-10-15',topic:'Synthetic Office acceptance',sessionType:'LEC',facultyId:id,
+   await submit('add-session',{date:'2027-10-15',topic:'Synthetic Office acceptance',sessionType:'LEC',facultyId:id,
     startTime:'09:00',endTime:'10:00',room:'Demo Room',teachingRole:'Instructor',doeCredit:'0.3'});
    click('[data-my-tab=office]');
    click('[data-my-office-view=courses]');
    if(!dialog.textContent.includes('Awaiting Confirmation'))throw Error('Working status missing');
   }
   if(action==='confirm'){
-   submit('confirm-office',{confirmedOn:'2026-11-24',method:'email',responsiblePerson:'Tester, Synthetic',reference:'Synthetic acceptance reference'});
+   await submit('confirm-office',{confirmedOn:'2026-11-24',method:'email',responsiblePerson:'Tester, Synthetic',reference:'Synthetic acceptance reference'});
    const course=Object.values(current().annual['2027-28'])[0];
    if(course.confirmed?.length!==1||course.published.length)throw Error('Office confirmation changed Faculty publication');
    if(!dialog.textContent.includes('Confirmed v1')&&!dialog.textContent.includes('Confirmed 1'))throw Error('Confirmation version missing');
    click('[data-my-office-view=faculty]');
    if(!dialog.textContent.includes('Confirmed Sessions'))throw Error('By Faculty view missing');
-   submit('office-export',{template:'dvm-schedule',version:'confirmed',recipient:'Synthetic DVM Office'});
+   await submit('office-export',{template:'dvm-schedule',version:'confirmed',recipient:'Synthetic DVM Office'});
    const exports=current().officeExports['2027-28'];
    if(exports.length!==1||exports[0].status!=='Generated'||exports[0].records.length!==1)throw Error('Confirm/export status mismatch');
    const model=window.PAWS_MULTI_YEAR_DEMO_MODEL.createEngine({storage:localStorage});
@@ -237,6 +239,41 @@ async function verifyAdfadOfficeWorkflow(action){
    const workbook=await window.UCVM_PAWS_DEMO_API.officeWorkbook(table,'2027-28');
    if(workbook.bytes[0]!==0x50||workbook.bytes[1]!==0x4b)throw Error('Excel workbook was not generated');
    click('[data-my-office-view=courses]');
+  }
+  if(action==='publish'){
+   const year='2027-28',course=()=>Object.values(current().annual[year])[0];
+   const status=()=>dialog.querySelector('[role=status]')?.textContent||'';
+   const runAction=async name=>{
+    const button=dialog.querySelector('[data-my-action="'+name+'"]');
+    if(!button||button.disabled)throw Error('Publication control unavailable: '+name);
+    button.click();
+    for(let i=0;i<40&&button.isConnected;i++)await new Promise(resolve=>setTimeout(resolve,25));
+    if(button.isConnected)throw Error('Publication action did not finish: '+name);
+   };
+   click('[data-my-tab=courses]');
+   await runAction('finalize');
+   await runAction('review-publish');
+   const storageKey=window.PAWS_MULTI_YEAR_DEMO_MODEL.STORAGE_KEY;
+   const before=localStorage.getItem(storageKey);
+   const summary=()=>window.UCVM_PAWS_DATA.dashboardSummary({academicYear:year});
+   if((await summary()).sessionCount!==0||window.PAWS_YEAR_CONTEXT.published(year).length)throw Error('Unpublished teaching leaked');
+   const confirm=window.confirm;
+   let nativeDialogs=0;
+   window.confirm=()=>{nativeDialogs++;return false;};
+   try {
+    await runAction('publish-confirm');
+    if(!dialog.querySelector('[data-my-action=publish-commit]')||status().includes('Updated')||localStorage.getItem(storageKey)!==before)throw Error('Opening confirmation reported or saved a publication');
+    await runAction('publish-cancel');
+    if(!status().includes('Publication cancelled')||localStorage.getItem(storageKey)!==before)throw Error('Cancel reported success or saved a release');
+    await runAction('publish-confirm');
+    await runAction('publish-commit');
+    const releases=course().published;
+    if(nativeDialogs||releases.length!==1||releases[0].revision!==2||releases[0].sessions.length!==1||
+       !status().includes('Published v1')||!dialog.textContent.includes('Working revision 2 · Confirmed v1 · Published v1'))throw Error('Saved version was not shown');
+    const published=window.PAWS_YEAR_CONTEXT.published(year);
+    if((await summary()).sessionCount!==1||published.length!==1||
+       published[0].topic!=='Synthetic Office acceptance')throw Error('Published teaching did not reach downstream readers');
+   }finally{window.confirm=confirm;}
   }
   if(!dialog?.open)throw Error('Office dialog closed unexpectedly');
   const viewport=document.documentElement.clientWidth,rect=dialog.getBoundingClientRect();
@@ -267,6 +304,7 @@ async function officeWorkflowSmoke(cdp){
  await run('resize');
  await capture('office-confirmed-narrow');
  await cdp.send('Emulation.clearDeviceMetricsOverride');
+ await run('publish');
 }
 
 async function main(){
@@ -330,9 +368,9 @@ async function main(){
    }
    if(check.page==='index.html'&&check.uid==='uid-owner'&&ok){
      // Empty academic years are created deliberately; no automatic sample Sessions.
-     const probe=await cdp.send('Runtime.evaluate',{expression:"(function verifyEmptyAcademicYear(){\n  try{\n    const launcher=document.getElementById('paws-multi-year-open');\n    if(!launcher)return{ok:false,error:'Academic Year launcher missing'};\n    launcher.click();\n    const dialog=document.getElementById('paws-multi-year-demo');\n    if(!dialog?.open)return{ok:false,error:'Academic Year dialog did not open'};\n    const model=window.PAWS_MULTI_YEAR_DEMO_MODEL;\n    const initial=JSON.parse(localStorage.getItem(model.STORAGE_KEY)||'null');\n    if(Object.keys(initial?.annual?.['2026-27']||{}).length)return{ok:false,error:'Initial Academic Year has example Sessions'};\n    if(initial?.annual?.['2027-28']&&Object.keys(initial.annual['2027-28']).length)return{ok:false,error:'2027-28 sample should not be preloaded'};\n    if(dialog.querySelector('[data-my-action=\"load-2027-28-sample\"]'))return{ok:false,error:'Sample loading shortcut should not be visible'};\n    const create=dialog.querySelector('[data-my-action=\"create-year\"]');\n    if(!create)return{ok:false,error:'Create Next Year unavailable'};\n    create.click();\n    const selected=dialog.querySelector('[data-my-year]');\n    const next=JSON.parse(localStorage.getItem(model.STORAGE_KEY)||'null');\n    if(selected?.value!=='2027-28'||next?.years?.['2027-28']?.status!=='planning')\n      return{ok:false,error:'2027-28 planning year was not created'};\n    if(Object.keys(next.annual['2027-28']||{}).length)return{ok:false,error:'New academic year contains sample Courses'};\n    if(!dialog.querySelector('[data-my-tab=\"review\"]'))return{ok:false,error:'Publish Review tab unavailable'};\n    dialog.querySelector('[data-my-tab=\"compare\"]').click();\n    if(!dialog.textContent.includes('Cross-year Teaching / DOE Comparison'))return{ok:false,error:'Year Comparison missing'};\n    const header=document.getElementById('paws-global-academic-year');\n    if(header?.value!=='2027-28')return{ok:false,error:'Global Academic Year not synchronized'};\n    const notice=document.getElementById('paws-year-preview-notice');\n    if(!notice||notice.hidden||!document.body.classList.contains('paws-my-year-preview-required'))\n      return{ok:false,error:'Future year did not mask original Calendar'};\n    return{ok:true};\n  }catch(error){return{ok:false,error:String(error?.message||error)}}\n})()",returnByValue:true});
+     const probe=await cdp.send('Runtime.evaluate',{expression:"(async function verifyEmptyAcademicYear(){\n  try{\n    const launcher=document.getElementById('paws-multi-year-open');\n    if(!launcher)return{ok:false,error:'Academic Year launcher missing'};\n    launcher.click();\n    const dialog=document.getElementById('paws-multi-year-demo');\n    if(!dialog?.open)return{ok:false,error:'Academic Year dialog did not open'};\n    const model=window.PAWS_MULTI_YEAR_DEMO_MODEL;\n    const initial=JSON.parse(localStorage.getItem(model.STORAGE_KEY)||'null');\n    if(Object.keys(initial?.annual?.['2026-27']||{}).length)return{ok:false,error:'Initial Academic Year has example Sessions'};\n    if(initial?.annual?.['2027-28']&&Object.keys(initial.annual['2027-28']).length)return{ok:false,error:'2027-28 sample should not be preloaded'};\n    if(dialog.querySelector('[data-my-action=\"load-2027-28-sample\"]'))return{ok:false,error:'Sample loading shortcut should not be visible'};\n    const create=dialog.querySelector('[data-my-action=\"create-year\"]');\n    if(!create)return{ok:false,error:'Create Next Year unavailable'};\n    create.click();\n    for(let i=0;i<40&&dialog.querySelector('[data-my-year]')?.value!=='2027-28';i++)await new Promise(r=>setTimeout(r,25));\n    const selected=dialog.querySelector('[data-my-year]');\n    const next=JSON.parse(localStorage.getItem(model.STORAGE_KEY)||'null');\n    if(selected?.value!=='2027-28'||next?.years?.['2027-28']?.status!=='planning')\n      return{ok:false,error:'2027-28 planning year was not created'};\n    if(Object.keys(next.annual['2027-28']||{}).length)return{ok:false,error:'New academic year contains sample Courses'};\n    if(!dialog.querySelector('[data-my-tab=\"review\"]'))return{ok:false,error:'Publish Review tab unavailable'};\n    dialog.querySelector('[data-my-tab=\"compare\"]').click();\n    if(!dialog.textContent.includes('Cross-year Teaching / DOE Comparison'))return{ok:false,error:'Year Comparison missing'};\n    const header=document.getElementById('paws-global-academic-year');\n    if(header?.value!=='2027-28')return{ok:false,error:'Header did not select the new year'};\n    dialog.querySelector('[data-my-action=close]').click();\n    const caption=document.querySelector('.workspace-task-caption');\n    for(let i=0;i<60&&!caption?.textContent.includes('2027-28 · 0 schedule issues');i++)await new Promise(r=>setTimeout(r,50));\n    const dates=document.getElementById('cal-label')?.textContent||'';\n    if(!dates.includes('2027')||document.body.classList.contains('paws-my-year-preview-required'))return{ok:false,error:'Main Calendar kept the prior year',dates};\n    if(!caption?.textContent.includes('2027-28 · 0 schedule issues'))return{ok:false,error:'Work Queue retained old issues',caption:caption?.textContent};\n    launcher.click();\n    return{ok:true,dates};\n  }catch(error){return{ok:false,error:String(error?.message||error)}}\n})()",awaitPromise:true,returnByValue:true});
      if(!probe.result?.value?.ok)problems.push(label+': empty Academic Year browser probe failed: '+JSON.stringify(probe.result?.value||probe.exceptionDetails||'no result'));
-     else console.log('ok   Empty annual workspace, Create Next Year, no auto-samples, Year Comparison and future-year mask');
+     else console.log('ok   Empty annual workspace, Create Next Year, no auto-samples, Year Comparison, main Calendar and Work Queue year');
      if(probe.result?.value?.ok){
        try{
          await officeWorkflowSmoke(cdp);
@@ -413,15 +451,8 @@ async function main(){
      else console.log('ok   Faculty can sort comparison weeks but cannot manually move cards');
    }
    if(check.page==='index.html'&&check.uid==='uid-developer'&&ok){
-     // Real staged-browser test: approve a seeded ADFA SWAP with synthetic data.
-     const executed=await cdp.send('Runtime.evaluate',{expression:"(async function demoApprovalBrowserProbe(){\n  try{\n    const api=window.UCVM_PAWS_DATA,swap=window.PAWS_SWAP;\n    if(!api?.swapQueue||!swap?.openDetail)return{ok:false,error:'SWAP client not ready'};\n    const queue=await api.swapQueue();\n    const request=(queue.requests||[]).find(r=>r.nextStage==='adfa'&&r.status==='pending'&&r.changes?.replacementCandidateKey);\n    if(!request&&window.UCVM_PAWS_DEMO_API?.store?.tables?.sessions?.length===0)return{ok:true,empty:true};\n    if(!request)return{ok:false,error:'No seeded final ADFA request'};\n    await swap.openDetail(request.requestId);\n    const approve=document.querySelector('.sql-swap-approval-dialog [data-decision=\"approve\"]');\n    if(!approve)return{ok:false,error:'Approve button not rendered'};\n    if(approve.disabled)return{ok:false,error:'Approve disabled',preview:document.querySelector('[data-approval-doe]')?.innerText||''};\n    const reason=document.querySelector('.sql-swap-approval-dialog [data-override]');\n    if(reason)reason.value='Synthetic conflict reviewed by Developer';\n    approve.click();\n    const confirm=document.querySelector('.sql-swap-approval-dialog [data-confirm-action]');\n    if(!confirm)return{ok:false,error:'Approval confirmation not shown'};\n    confirm.click();\n    for(let i=0;i<50;i++){\n      await new Promise(resolve=>setTimeout(resolve,150));\n      const detail=await api.swapDetail(request.requestId);\n      if(detail.request?.status==='applied')return{ok:true,status:'applied',requestId:request.requestId};\n    }\n    return{ok:false,error:'Approval did not reach applied state'};\n  }catch(error){return{ok:false,error:String(error?.message||error)};}\n})()",awaitPromise:true,returnByValue:true});
-     const result=executed.result?.value;
-     if(!result?.ok)problems.push(`${label}: ADFA demo approval failed: ${JSON.stringify(result||executed.exceptionDetails||'no result').slice(0,450)}`);
-     else console.log(result.empty?'ok   SWAP fixture skipped: Calendar intentionally empty; route tests cover approval':'ok   ADFA SWAP final approval applies to browser-local timetable');
-   }
-   if(check.page==='index.html'&&check.uid==='uid-developer'&&ok){
      // End-to-end Data Load button acceptance on the exact published PAWS Demo.
-     // Run after empty-start, comparison and SWAP checks. Clean demo storage
+     // Run after the empty-start and comparison checks. Clean demo storage
      // afterwards so later role checks keep their intentional zero-session baseline.
      const before=await cdp.send('Runtime.evaluate',{expression:"(function(){try{const api=window.UCVM_PAWS_DEMO_API,button=document.getElementById('testing-only-load-density-btn');if(!api?.testingOnly?.loadDenseCalendar||!button||button.classList.contains('hidden'))return{ok:false,error:'Data loader unavailable or hidden for Developer'};if(api.store.tables.sessions.length!==0)return{ok:false,error:'Expected empty Calendar before load',count:api.store.tables.sessions.length};window.confirm=()=>true;setTimeout(()=>button.click(),50);return{ok:true};}catch(e){return{ok:false,error:String(e.message||e)}}})()",returnByValue:true});
      if(!before.result?.value?.ok)problems.push(label+': Data Load button availability failed: '+JSON.stringify(before.result?.value||before.exceptionDetails||'no result'));
@@ -479,6 +510,10 @@ async function main(){
      if(!probe.result?.value?.ok)problems.push(label+': default synthetic calendar unavailable: '+JSON.stringify(probe.result?.value||probe.exceptionDetails||'no result').slice(0,700));
      else {
        console.log('ok   Default PAWS Testing loads packed synthetic data, 74 Fall W11 sessions via API and visible November Month teaching blocks');
+     const executed=await cdp.send('Runtime.evaluate',{expression:"(async function demoApprovalBrowserProbe(){\n  try{\n    const api=window.UCVM_PAWS_DATA,swap=window.PAWS_SWAP;\n    if(!api?.swapQueue||!swap?.openDetail)return{ok:false,error:'SWAP client not ready'};\n    const queue=await api.swapQueue();\n    const request=(queue.requests||[]).find(r=>r.nextStage==='adfa'&&r.status==='pending'&&r.changes?.replacementCandidateKey);\n    if(!request)return{ok:false,error:'No seeded final ADFA request'};\n    const tables=window.UCVM_PAWS_DEMO_API.store.tables;\n    const assigned=()=>tables.sessions.find(s=>s.id===request.sessionId)?.assignments.find(a=>a.sessionAssignmentId===request.assignmentId)?.facultyId;\n    const original=assigned();\n    await swap.openDetail(request.requestId);\n    const approve=document.querySelector('.sql-swap-approval-dialog [data-decision=\"approve\"]');\n    if(!approve)return{ok:false,error:'Approve button not rendered'};\n    if(approve.disabled)return{ok:false,error:'Approve disabled',preview:document.querySelector('[data-approval-doe]')?.innerText||''};\n    const reason=document.querySelector('.sql-swap-approval-dialog [data-override]');\n    if(reason)reason.value='Synthetic conflict reviewed by Developer';\n    approve.click();\n    const confirm=document.querySelector('.sql-swap-approval-dialog [data-confirm-action]');\n    if(!confirm)return{ok:false,error:'Approval confirmation not shown'};\n    confirm.click();\n    for(let i=0;i<50;i++){\n      await new Promise(resolve=>setTimeout(resolve,150));\n      const detail=await api.swapDetail(request.requestId);\n      if(detail.request?.status==='applied'){\n        const saved=assigned(),audit=tables.history.some(row=>row.sessionId===request.sessionId&&row.changeType==='swap_applied');\n        return {ok:Boolean(original&&saved&&saved!==original&&audit),status:'applied',assignmentChanged:saved!==original,audit};\n      }\n    }\n    return{ok:false,error:'Approval did not reach applied state'};\n  }catch(error){return{ok:false,error:String(error?.message||error)};}\n})()",awaitPromise:true,returnByValue:true});
+     const result=executed.result?.value;
+     if(!result?.ok)problems.push(`${label}: ADFA demo approval failed: ${JSON.stringify(result||executed.exceptionDetails||'no result').slice(0,450)}`);
+     else console.log('ok   ADFA SWAP final approval applies to browser-local timetable');
        try {
          await facultyTransitionSmoke(cdp);
          console.log('ok   Role Tester opens two named Faculty accounts with distinct personal schedules, Years 1–3, scoped SWAP, and My Teaching');

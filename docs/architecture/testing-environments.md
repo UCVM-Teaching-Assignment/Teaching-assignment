@@ -21,11 +21,13 @@ Repository inspected at main069914cdfa1c2fb0f844b0abdd278f5275bde8f4 on2026-10-2
 
 ## Mode and deployment checks
 
-The normal PR workflow is `.github/workflows/github-pages-test.yml`: exact PR head, PAWS demo build and browser smoke, then shared GitHub Pages deployment. Check its actual deployment URL and banner PR/SHA. Another same-repository PR can replace the shared site; there is no automatic private preview URL per PR.
+The [Pages workflow](../../.github/workflows/github-pages-test.yml) builds and checks candidate PRs. Those runs retain the synthetic static artifact and browser evidence. A reviewed same-repository merge into `main` builds and tests the actual merged SHA again. Only this successful job can deploy to the shared `github-pages` environment. It checks that the merged SHA is still the current `main` immediately before deployment. Check the live banner and `github-pages-build.json` for the original candidate head and the deployed build SHA.
+
+For an isolated review while replacing an older auto-deploy workflow, target a temporary `testing/review-base-*` branch pinned to `main`. Retarget to `main` only after the reviewer passes the exact head, confirm the target and CI again, and use a merge commit. To roll back after release, use a normal reviewed revert PR against `main` with its own Change Log. Preserve these verification and deployment gates so the revert uses the same path. Browser-local annual edits and previously generated exports should be backed up before a revert.
 
 Firebase Lab publishes only with its manual confirmation and optional explicit publish input. The two workflow concurrency groups differ, so coordinate operators before overwriting the shared URL. Repository secrets contain configuration; never print them. Public Web SDK config is not an Admin credential. Keep any real DOE API origin blank in Lab and use trusted admin tooling for DOE writes.
 
-Documentation changes do not seed cloud data, create real users, enable trusted write gates, run database migrations or deploy the SQL Beta. The PR Pages workflow **can** republish the browser-local test site.
+Documentation changes do not seed cloud data, create real users, enable trusted write gates, run database migrations or deploy the SQL Beta. A successful merged Pages run can republish the browser-local test site.
 
 ## Known baseline differences (originally recorded on 2026-10-28)
 

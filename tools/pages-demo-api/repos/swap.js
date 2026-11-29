@@ -121,6 +121,11 @@ function availabilityFor(store, session, facultyId) {
   return { status: away || conflicts.length ? 'Unavailable' : 'Available', conflicts };
 }
 
+function assertCurrentScheduleOwner(store,session) {
+  if(session&&store.annual?.readOnly(session.academicYear,session.courseCode))
+    throw sqlError(53010,'This session is managed in Academic Years. Open the course there.');
+}
+
 function applyChanges(store, r, actorUid) {
   const session = store.tables.sessions.find(s => s.id === r.sessionId);
   if (!session) return;
@@ -144,6 +149,7 @@ function createSwapRepository(store) {
       const u = userOf(store, actorFirebaseUid), role = String(u.baseRole || '').toLowerCase(), admin = isAdministratorRole(role);
       const own = u.facultyId && session.assignments.some(a => a.facultyId === u.facultyId);
       if (!(admin || own || ['adc', 'lab'].includes(role) || role === 'visc' && scopedVisc(store, {sessionId}, u))) throw sqlError(53003, 'Session is outside your SWAP scope.');
+      assertCurrentScheduleOwner(store,session);
       const assigned = new Set(session.assignments.map(a => a.facultyId));
       return {
         session: { sessionId: session.id, academicYear: session.academicYear, curriculumYear: session.curriculumYear, courseCode: session.courseCode, courseName: session.courseName, sessionType: session.sessionType, date: session.date, startTime: session.startTime, endTime: session.endTime, topic: session.topic, room: session.room, snapshotToken: snapshotOf(session) },
@@ -167,6 +173,7 @@ function createSwapRepository(store) {
       const admin = isAdministratorRole(role), own = actor.facultyId && session.assignments.some(a => a.facultyId === actor.facultyId);
       const visc = role === 'visc' && scopedVisc(store, {sessionId:session.id}, actor);
       if (!(admin || own || visc || ['adc', 'lab'].includes(role))) throw sqlError(53003, 'Session is outside your SWAP scope.');
+      assertCurrentScheduleOwner(store,session);
       if (payload.changes?.replacementCandidateKey && own && !admin && !visc && !['adc', 'lab'].includes(role) && !session.assignments.some(a => a.sessionAssignmentId === payload.assignmentId && a.facultyId === actor.facultyId)) throw sqlError(53003, 'You may replace only your own session assignment.');
       for (const field of Object.keys(payload.changes || {})) {
         const eligible = admin || field === 'replacementCandidateKey' && (own || visc || ['adc', 'lab'].includes(role))
@@ -178,6 +185,7 @@ function createSwapRepository(store) {
       const existing = list(store).find(r => r.requestId === payload.requestId);
       if (existing) return detailJson(store, existing, actorFirebaseUid);
       const now = store.nowIso();
+      assertCurrentScheduleOwner(store,session);
       if (payload.notifyReplacement === true && !targetUidFor(store, payload.changes?.replacementCandidateKey, true)) throw sqlError(53001, 'Replacement consent requires exactly one active linked account.');
       const routing = routeFor(session, payload.changes, payload.notifyReplacement, role);
       if (routing.needsVisc && !store.tables.users.some(u => u.baseRole === 'visc' && u.active && !u.mustChangePassword && scopedVisc(store, {sessionId:session.id}, u))) throw sqlError(53001, 'No scoped VISC reviewer is assigned.');
@@ -193,6 +201,7 @@ function createSwapRepository(store) {
       if (r.requesterUid !== actorFirebaseUid) throw sqlError(53003, 'Only the requester can revise.');
       if (payload.expectedRevision !== r.revision) throw sqlError(53009, 'Revision conflict');
       const session = store.tables.sessions.find(s => s.id === r.sessionId);
+      assertCurrentScheduleOwner(store,session);
       if (payload.notifyReplacement === true && !targetUidFor(store, payload.changes?.replacementCandidateKey, true)) throw sqlError(53001, 'Replacement consent requires exactly one active linked account.');
       r.changes = clone(payload.changes); r.note = payload.note || r.note; r.notifyReplacement = payload.notifyReplacement === true; if (payload.assignmentId) r.assignmentId = payload.assignmentId;
       r.revision += 1; r.status = 'pending'; r.routing = routeFor(session, r.changes, r.notifyReplacement, r.originRole || String(userOf(store, r.requesterUid).baseRole || '').toLowerCase()); r.nextStage = routingKeys(r)[0]; r.updatedAtUtc = store.nowIso();
@@ -212,6 +221,7 @@ function createSwapRepository(store) {
       if (willApply) {
         if (applyEnabled !== true) throw sqlError(53011, 'Final SWAP application is disabled.');
         const session = store.tables.sessions.find(row => row.id === r.sessionId);
+        assertCurrentScheduleOwner(store,session);
         if (!session || snapshotOf(session) !== r.snapshotToken) throw sqlError(53010, 'The source session changed; reload the approval.');
         if (r.changes.replacementCandidateKey) {
           const incoming = facultyByCandidate(store, r.changes.replacementCandidateKey);

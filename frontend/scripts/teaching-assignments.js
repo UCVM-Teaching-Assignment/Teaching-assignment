@@ -14,9 +14,11 @@
   let profile = null, packages = [], selectedId = '', selectedPackage = null, capabilities = {}, facultyOptions = [], facultyEvidence = new Map();
   let auth = null, authGeneration = 0, activeView = 'queue', busy = false, focusedAssignmentEditor = null, controlsBound = false;
 
-  function academicYearNow() {
-    const now = new Date(); const start = now.getMonth() >= 6 ? now.getFullYear() : now.getFullYear() - 1;
-    return `${start}-${String((start + 1) % 100).padStart(2,'0')}`;
+  let viewGeneration=0,loadedYear='';
+  const chosenYear=()=>$('academic-year').value.trim();
+  function viewRequest(){
+    const identity=authGeneration,generation=viewGeneration,year=chosenYear();
+    return ()=>identity===authGeneration&&generation===viewGeneration&&year===chosenYear();
   }
   function role() { return String(profile?.role || profile?.baseRole || '').trim().toLowerCase(); }
   function isAdmin() { return adminRoles.has(role()); }
@@ -101,26 +103,26 @@
     loadPackageHistory(pkg.packageId);
   }
   async function loadPackageHistory(packageId) {
-    const g=authGeneration;
+    const current=viewRequest();
     try {
       const history = await UCVM_PAWS_DATA.teachingAssignmentHistory(packageId), node = $('package-activity');
-      if (g!==authGeneration || !node) return;
+      if (!current() || selectedId!==packageId || !node) return;
       const activities = Array.isArray(history.activities) ? history.activities : [];
       node.innerHTML = activities.length ? activities.slice(0,40).map(item => `<div class="activity-row"><strong>${esc(item.eventType)}</strong><span>${esc(displayFaculty(item.actorName || 'PAWS user'))} · ${dateText(item.occurredAtUtc)}</span>${item.metadataJson ? `<details><summary>Details</summary><pre>${esc(item.metadataJson)}</pre></details>` : ''}</div>`).join('') : '<span class="muted">No recorded activity.</span>';
-    } catch (error) { if(g!==authGeneration)return; const node = $('package-activity'); if (node) node.textContent = apiError(error); }
+    } catch (error) { if(!current()||selectedId!==packageId)return; const node = $('package-activity'); if (node) node.textContent = apiError(error); }
   }
   async function loadQueue() {
-    const g=authGeneration;
+    const current=viewRequest();
     $('queue-list').innerHTML = '<p class="empty">Loading work queue…</p>';
     const year = $('academic-year').value.trim();
     try {
       const rows = await UCVM_PAWS_DATA.teachingAssignmentWorkQueue({academicYear:year});
-      if(g!==authGeneration)return;
+      if(!current())return;
       packages=rows;
       $('queue-caption').textContent = `${packages.length} package${packages.length === 1 ? '' : 's'} in your server-authorized scope`;
       renderQueue();
       if (selectedId) await openPackage(selectedId);
-    } catch (error) { if(g!==authGeneration)return; packages = []; $('queue-list').innerHTML = `<p class="empty error-copy">${esc(apiError(error))}</p>`; }
+    } catch (error) { if(!current())return; packages = []; $('queue-list').innerHTML = `<p class="empty error-copy">${esc(apiError(error))}</p>`; }
   }
   function renderQueue() {
     const filter = $('queue-filter').value;
@@ -129,35 +131,45 @@
     $('queue-list').innerHTML = rows.map(row => `<button class="queue-card ${selectedId === row.packageId ? 'selected' : ''}" data-open-package="${esc(row.packageId)}"><span class="queue-card-top"><span class="status-pill status-${esc(row.status)}">${esc(statusLabel(row.status))}</span><span>${esc(row.academicYear)}</span></span><strong>${esc(row.groupName || row.groupId)}</strong><span>${esc(row.hiccLabel || row.responsibleHiccResponsibilityId || 'HICC scope unavailable')}</span><span>Revision ${esc(row.workingRevision || 0)} · Due ${esc(row.dueAtUtc ? new Date(row.dueAtUtc).toLocaleDateString() : 'not set')}</span><span class="next-action">${esc(nextAction(row))}</span><small>Updated ${dateText(row.lastActivityAtUtc)}</small></button>`).join('');
   }
   async function openPackage(packageId) {
-    const g=authGeneration;
-    selectedId = packageId; $('detail-panel').innerHTML = '<p class="empty">Loading authorized package…</p>'; renderQueue();
-    try { const pkg = await UCVM_PAWS_DATA.teachingAssignmentPackage(packageId); if(g!==authGeneration || selectedId!==packageId)return; selectedPackage=pkg; renderDetail(); }
-    catch (error) { if(g!==authGeneration || selectedId!==packageId)return; selectedPackage = null; $('detail-panel').innerHTML = `<p class="empty error-copy">${esc(apiError(error))}</p>`; }
+    const current=viewRequest();
+    selectedId = packageId; selectedPackage=null; $('detail-panel').innerHTML = '<p class="empty">Loading authorized package…</p>'; renderQueue();
+    try { const pkg = await UCVM_PAWS_DATA.teachingAssignmentPackage(packageId); if(!current() || selectedId!==packageId)return; selectedPackage=pkg; renderDetail(); }
+    catch (error) { if(!current() || selectedId!==packageId)return; selectedPackage = null; $('detail-panel').innerHTML = `<p class="empty error-copy">${esc(apiError(error))}</p>`; }
   }
   async function loadPublished() {
-    const g=authGeneration;
+    const current=viewRequest();
     const node = $('published-content'); node.innerHTML = '<p class="empty">Loading published release…</p>';
+    const year=chosenYear(),annual=window.PAWS_YEAR_CONTEXT;
+    const courseRows=annual?.published(year)??[];
+    const annualContent=annual?'<h3>Published courses · '+esc(year)+'</h3>'+
+      renderSessionRows(courseRows.map(row=>({...row,sessionId:row.id,sessionDate:row.date})),{purpose:'published'})+
+      '<h3>Teaching Assignments package release · '+esc(year)+'</h3>':'';
     try {
       const release = await UCVM_PAWS_DATA.teachingAssignmentPublished({academicYear:$('academic-year').value.trim()});
-      if(g!==authGeneration)return;
-      if (!release?.releaseId) { node.innerHTML = '<p class="empty">No publication exists for this academic year yet.</p>'; return; }
-      node.innerHTML = `<div class="release-summary"><span class="release-mark">v${esc(release.versionNumber)}</span><div><strong>Release ${esc(release.releaseId)}</strong><p>Published ${dateText(release.publishedAtUtc)} by ${esc(release.publishedBy || 'PAWS administrator')}</p>${release.publicationNote ? `<p>${esc(release.publicationNote)}</p>` : ''}</div></div><div class="published-sessions">${renderSessionRows(release.sessions || [],{purpose:'published'})}</div>`;
-    } catch (error) { if(g!==authGeneration)return; node.innerHTML = `<p class="empty error-copy">${esc(apiError(error))}</p>`; }
+      if(!current())return;
+      if (!release?.releaseId) { node.innerHTML = annualContent+'<p class="empty">No package release exists for this academic year yet.</p>'; return; }
+      node.innerHTML = annualContent+`<div class="release-summary"><span class="release-mark">v${esc(release.versionNumber)}</span><div><strong>Release ${esc(release.releaseId)}</strong><p>Published ${dateText(release.publishedAtUtc)} by ${esc(release.publishedBy || 'PAWS administrator')}</p>${release.publicationNote ? `<p>${esc(release.publicationNote)}</p>` : ''}</div></div><div class="published-sessions">${renderSessionRows(release.sessions || [],{purpose:'published'})}</div>`;
+    } catch (error) { if(!current())return; node.innerHTML = annualContent+(error.status===404?'<p class="empty">No package release exists for this academic year yet.</p>':`<p class="empty error-copy">${esc(apiError(error))}</p>`); }
   }
   async function loadReleaseHistory() {
-    const g=authGeneration;
+    const current=viewRequest();
     try {
       const releases = await UCVM_PAWS_DATA.teachingAssignmentPublicationHistory({academicYear:$('academic-year').value.trim()});
-      if(g!==authGeneration)return;
+      if(!current())return;
       $('release-history').innerHTML = releases.length ? `<div class="release-table">${releases.map(item => `<article class="release-row"><strong>Release ${esc(item.versionNumber)} ${item.isCurrent ? '<span class="status-pill status-current">Current</span>' : ''}</strong><span>${dateText(item.publishedAtUtc)} · ${esc(item.publishedBy || 'PAWS administrator')}</span><span>${esc(item.publishedSessionCount)} published sessions</span>${item.publicationNote ? `<p>${esc(item.publicationNote)}</p>` : ''}</article>`).join('')}</div>` : '<p class="empty">No releases have been published for this academic year.</p>';
-    } catch (error) { if(g!==authGeneration)return; $('release-history').innerHTML = `<p class="empty error-copy">${esc(apiError(error))}</p>`; }
+    } catch (error) { if(!current())return; $('release-history').innerHTML = `<p class="empty error-copy">${esc(apiError(error))}</p>`; }
   }
   function apiError(error) { return error?.message || 'The University API could not complete this request. Refresh and try again.'; }
   async function selectView(view) {
     if (view === 'queue' && !queueRoles.has(role())) view = 'published';
     if (view === 'contributions' && !['adc','lab'].includes(role())) view = 'published';
     if (['publish','releases'].includes(view) && !isAdmin() || view==='publish' && window.UCVM_PAWS_DEMO_API?.isReadOnlyAdministrator?.(role())) view = 'published';
-    activeView = view;
+    if(loadedYear!==chosenYear()||view!==activeView){
+      selectedId='';selectedPackage=null;packages=[];renderDetail();
+    }
+    loadedYear=chosenYear();
+    ++viewGeneration;
+    activeView=view;
     document.querySelectorAll('.view-tab').forEach(button => button.classList.toggle('active',button.dataset.view === view));
     $('queue-view').classList.toggle('hidden',view !== 'queue');
     for (const name of ['contributions','published','releases','publish']) $(name+'-view').classList.toggle('hidden',view !== name);
@@ -167,15 +179,17 @@
     if (view === 'releases') await loadReleaseHistory();
   }
   async function loadContributionTargets() {
+    const current=viewRequest();
     const node = $('contribution-targets'); node.innerHTML = '<p class="empty">Loading eligible open packages…</p>';
     try {
       const targets = await UCVM_PAWS_DATA.teachingAssignmentContributionTargets({academicYear:$('academic-year').value.trim()}), groups = new Map();
+      if(!current())return;
       for (const item of targets) { const rows=groups.get(item.packageId)||[]; rows.push(item); groups.set(item.packageId,rows); }
       node.innerHTML = groups.size ? [...groups.values()].map(rows => {
         const first=rows[0];
         return `<article class="contribution-package"><div><p class="eyebrow">${esc(first.academicYear)} · ${esc(first.groupName)}</p><h3>${esc(first.hiccLabel)} <span class="status-pill status-${esc(first.status)}">${esc(statusLabel(first.status))}</span></h3></div><form data-contribution-package="${esc(first.packageId)}" data-revision="${esc(first.revisionNumber)}"><label>Session<select name="sessionId" required>${rows.map(row=>`<option value="${esc(row.sessionId)}">${esc(row.courseCode)} · ${esc(row.topic || row.courseName || 'Session')} · ${esc(row.sessionDate || 'Date not set')}</option>`).join('')}</select></label><div class="contribution-form-row"><label>Opaque candidate key<input name="candidateKey" maxlength="128" required placeholder="Approved internal candidate key"></label><label>Suggested display name<input name="suggestedDisplayName" maxlength="260" required placeholder="Name for HICC review"></label></div><label>Note<textarea name="note" rows="2" maxlength="1000" placeholder="Optional context"></textarea></label><div class="action-row"><button class="button button-primary" type="submit">Save suggestion</button></div></form></article>`;
       }).join('') : '<p class="empty">There are no open draft packages for contribution in this academic year.</p>';
-    } catch (error) { node.innerHTML = `<p class="empty error-copy">${esc(apiError(error))}</p>`; }
+    } catch (error) { if(!current())return; node.innerHTML = `<p class="empty error-copy">${esc(apiError(error))}</p>`; }
   }
   async function loadCapabilities() {
     const g=authGeneration;
@@ -222,6 +236,7 @@
   async function performAction(action, button) {
     if (!selectedPackage || busy) return;
     setBusy(true);
+    const current=viewRequest();
     const pkg = selectedPackage, expected = Number(pkg.workingRevision || 0);
     try {
       if (action === 'save-draft' || action === 'submit') {
@@ -239,17 +254,19 @@
         const invalid = validateAssignments(parseEditors('final')); if (invalid) throw new Error(invalid);
         await UCVM_PAWS_DATA.saveTeachingAssignmentFinalization(pkg.packageId,{expectedWorkingRevision:expected,assignments,finalNote:$('final-note')?.value || null});
       } else return;
+      if(!current())return;
       setStatus('Workflow action recorded. Reloading the server-confirmed state.');
-      await loadCapabilities(); await loadQueue();
-    } catch (error) { setStatus(apiError(error),true); }
+      await loadCapabilities(); if(current())await loadQueue();
+    } catch (error) { if(current())setStatus(apiError(error),true); }
     finally { setBusy(false); }
   }
   async function publish() {
     if (busy || !isAdmin() || !capabilities.taPublish) return;
     if (!window.confirm(`Publish the complete finalized release for ${$('academic-year').value}? Faculty will see this new immutable release.`)) return;
+    const current=viewRequest();
     setBusy(true); $('publish-status').textContent = 'Publishing…';
-    try { await UCVM_PAWS_DATA.publishTeachingAssignmentRelease({academicYear:$('academic-year').value.trim(),publicationNote:$('publication-note').value || null}); $('publish-status').textContent = 'Release published.'; setStatus('Publication complete.'); await loadReleaseHistory(); await loadPublished(); }
-    catch (error) { $('publish-status').textContent = apiError(error); setStatus(apiError(error),true); }
+    try { await UCVM_PAWS_DATA.publishTeachingAssignmentRelease({academicYear:$('academic-year').value.trim(),publicationNote:$('publication-note').value || null}); if(!current())return; $('publish-status').textContent = 'Release published.'; setStatus('Publication complete.'); await loadReleaseHistory(); if(current())await loadPublished(); }
+    catch (error) { if(!current())return; $('publish-status').textContent = apiError(error); setStatus(apiError(error),true); }
     finally { setBusy(false); }
   }
   function bind() {
@@ -288,7 +305,24 @@
       if(!uuid.test(payload.sessionId)||!payload.candidateKey||!payload.suggestedDisplayName){setStatus('Choose a session and enter a candidate key and display name.',true);return;}
       setBusy(true);try{await UCVM_PAWS_DATA.addTeachingAssignmentContribution(form.dataset.hiccContribution,payload);setStatus('Suggestion recorded.');await openPackage(form.dataset.hiccContribution);}catch(error){setStatus(apiError(error),true);}finally{setBusy(false);}
     });
-    $('academic-year').addEventListener('keydown',event => { if (event.key === 'Enter') selectView(activeView); });
+    $('academic-year').addEventListener('change',()=>{
+      const year=chosenYear(),context=window.PAWS_YEAR_CONTEXT;
+      if(context?.years().includes(year)&&context.selected()!==year){context.select(year);return;}
+      if(context&&!context.years().includes(year)){
+        $('academic-year').value=context.selected();
+        setStatus('Choose a year created in Academic Years.',true);
+      }
+      void selectView(activeView);
+    });
+    $('academic-year').addEventListener('keydown',event => {
+      if(event.key==='Enter')event.target.dispatchEvent(new Event('change'));
+    });
+    window.addEventListener('paws-academic-year-changed',event=>{
+      if(!profile)return;
+      $('academic-year').value=event.detail.academicYear;
+      void selectView(activeView);
+    });
+    window.addEventListener('paws-annual-schedule-changed',()=>{if(profile&&activeView==='published')void selectView(activeView);});
   }
   async function start(user) {
     const generation=++authGeneration;
@@ -309,7 +343,7 @@
       document.querySelectorAll('.contributor-only').forEach(button => button.classList.toggle('hidden',!['adc','lab'].includes(role())));
       document.querySelector('[data-view="queue"]').classList.toggle('hidden',!queueRoles.has(role()));
       $('contribution-tab').classList.toggle('hidden',!['adc','lab'].includes(role()));
-      unlock(); $('academic-year').value = academicYearNow(); bind(); await Promise.all([loadCapabilities(),loadFacultyReference()]);
+      unlock(); $('academic-year').value = window.PAWS_YEAR_CONTEXT?.selected() || window.PAWS_MULTI_YEAR_DEMO_MODEL.currentYear(new Date()); bind(); await Promise.all([loadCapabilities(),loadFacultyReference()]);
       if(generation!==authGeneration || auth.currentUser?.uid!==user.uid)return;
       await selectView(queueRoles.has(role()) ? 'queue' : ['adc','lab'].includes(role()) ? 'contributions' : 'published');
     } catch (error) { if(generation!==authGeneration)return; console.error(error); showGate(apiError(error)); }

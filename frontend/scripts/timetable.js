@@ -10,6 +10,7 @@
   const FALL_BASE_MONDAY = new Date(2026, 7, 24);
   const WINTER_BASE_MONDAY = new Date(2027, 0, 4);
   const WEEK_COUNT = 17;
+  let demoAcademicYear=null;
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
   const DAY_FULL = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
   const SQL_SESSION_EDIT_ROLES = new Set(['developer','owner','administrator','adfa_general','adfa_regular','admin']);
@@ -359,7 +360,7 @@
     const position=date?academicPositionForDate(parseYmd(date)):{semester:'',week:null};
     return {
       id:String(row?.id||''),
-      academicYear,
+      academicYear,annualWorkspace:row.annualWorkspace===true,
       date,
       year:curriculumYear,
       semester:position.semester,
@@ -382,7 +383,7 @@
   }
   async function fetchPawsSessions(range={}){
     if(!window.UCVM_PAWS_DATA)throw new Error('The PAWS data client is unavailable.');
-    const rows=await window.UCVM_PAWS_DATA.listSessions({...range,teachingSchedule:true});
+    const rows=await window.UCVM_PAWS_DATA.listSessions({...range,academicYear:demoAcademicYear,teachingSchedule:true});
     return rows.map(mapPawsSessionRow).filter(row=>row.id);
   }
   async function ensureSessionsForRange(start,end){
@@ -420,7 +421,7 @@
   }
   window.UCVM_PAGE_DATA={
     profile:()=>pageProfile(),
-    academicYear:()=>viewMode==='list'?listAcademicYear:sqlAcademicYearForDate(ymd(weekStart(selectedWeek,selectedSemester))),
+    academicYear:()=>demoAcademicYear||(viewMode==='list'?listAcademicYear:sqlAcademicYearForDate(ymd(weekStart(selectedWeek,selectedSemester)))),
     faculty:()=>currentFacultyRecord,
     sessions:()=>workflowSessionRows(pageSessions()),
     ensureSessionsForRange:(start,end)=>ensureSessionsForRange(start,end).then(workflowSessionRows),
@@ -437,7 +438,7 @@
   window.PAWS_SWAP?.configure({getUser:()=>currentUser,onChanged:async()=>{
     invalidateAllSessions();await Promise.all([refreshSessionScope(),window.PAWS_SWAP.refreshPending()]);render();window.PAWS_TASKS?.refresh();
   }});
-  window.PAWS_TASKS?.configure({hasUser:()=>Boolean(currentUser),identity:()=>currentUser?.uid||'',role:()=>currentUser?.role||'',academicYear:()=>listAcademicYear,allSessions:()=>allWorkflowSessions({refresh:true,notify:false}),disposition:calendarTimingDisposition,reason:unpositionedReason,openSession:async id=>{
+  window.PAWS_TASKS?.configure({hasUser:()=>Boolean(currentUser),identity:()=>currentUser?.uid||'',role:()=>currentUser?.role||'',academicYear:()=>demoAcademicYear||listAcademicYear,allSessions:()=>allWorkflowSessions({refresh:true,notify:false}),disposition:calendarTimingDisposition,reason:unpositionedReason,openSession:async id=>{
     const ownerUid=currentUser?.uid;
     let rows;
     try{rows=await ensureAllSessions({refresh:true,notify:false});}
@@ -452,7 +453,10 @@
         document.querySelectorAll('[data-year]').forEach(b=>b.classList.toggle('active',b.dataset.year==='all'));document.querySelectorAll('[data-semester]').forEach(b=>b.classList.toggle('active',b.dataset.semester===selectedSemester));renderWeekControls();syncWeekUI();await refreshSessionScope();
       }
     }
-    if(currentUser?.uid===ownerUid)openSessionDetail(id,session);
+    if(currentUser?.uid===ownerUid){
+      if(session.annualWorkspace&&window.PAWS_YEAR_CONTEXT)window.PAWS_YEAR_CONTEXT.openCourse(session.academicYear,session.course);
+      else openSessionDetail(id,session);
+    }
   }});
   pageDataSubscribers.add(()=>{window.PAWS_TASKS?.refresh();});
   let canonicalWriteFaculty = [];
@@ -539,23 +543,31 @@
   function pad(n) { return String(n).padStart(2, '0'); }
   function ymd(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
   function addDays(date, days) { const d = new Date(date); d.setDate(d.getDate() + days); return d; }
+  function semesterBase(semester){
+    if(!demoAcademicYear||demoAcademicYear==='2026-27')return semester==='spring'?SPRING_BASE_MONDAY:semester==='winter'?WINTER_BASE_MONDAY:FALL_BASE_MONDAY;
+    const year=Number(demoAcademicYear.slice(0,4));
+    const anchor=semester==='spring'?new Date(year,4,1):semester==='fall'?new Date(year,7,30):new Date(year+1,0,7);
+    const weekday=(anchor.getDay()+6)%7;
+    return addDays(anchor,semester==='spring'?(7-weekday)%7:-weekday);
+  }
   function weekStart(week, semester = selectedSemester) {
-    const base = semester === 'spring' ? SPRING_BASE_MONDAY : (semester === 'winter' ? WINTER_BASE_MONDAY : FALL_BASE_MONDAY);
+    const base = semesterBase(semester);
     return addDays(base, (week - 1) * 7);
   }
   function academicPositionForDate(d) {
-    const springStart = SPRING_BASE_MONDAY, springEnd = addDays(FALL_BASE_MONDAY, -1);
-    const fallStart = FALL_BASE_MONDAY, fallEnd = addDays(WINTER_BASE_MONDAY, -1);
-    const winterStart = WINTER_BASE_MONDAY, winterEnd = addDays(WINTER_BASE_MONDAY, WEEK_COUNT * 7 - 1);
+    const springStart=semesterBase('spring'),fallStart=semesterBase('fall'),winterStart=semesterBase('winter');
+    const springEnd=addDays(fallStart,-1),fallEnd=addDays(winterStart,-1),winterEnd=addDays(winterStart,WEEK_COUNT*7-1);
     if (d >= springStart && d <= springEnd) return { semester:'spring', week:Math.floor((d-springStart)/86400000/7)+1 };
     if (d >= fallStart && d <= fallEnd) return { semester:'fall', week:Math.floor((d-fallStart)/86400000/7)+1 };
     if (d >= winterStart && d <= winterEnd) return { semester:'winter', week:Math.floor((d-winterStart)/86400000/7)+1 };
     return d < fallStart ? {semester:'spring',week:1} : {semester:'winter',week:1};
   }
   function setInitialAcademicPeriod() {
-    const p = academicPositionForDate(new Date());
+    const today=new Date(),start=Number(demoAcademicYear?.slice(0,4));
+    const chosen=demoAcademicYear&&sqlAcademicYearForDate(ymd(today))!==demoAcademicYear?new Date(start,4,1):today;
+    const p=academicPositionForDate(chosen);
     selectedSemester = p.semester; selectedWeek = Math.max(1, Math.min(WEEK_COUNT, p.week));
-    selectedDayIndex = Math.max(0, Math.min(4, (new Date().getDay() || 1) - 1));
+    selectedDayIndex = Math.max(0, Math.min(4, (chosen.getDay() || 1) - 1));
     document.querySelectorAll('[data-semester]').forEach(x => x.classList.toggle('active', x.dataset.semester === selectedSemester));
   }
   function parseYmd(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
@@ -595,12 +607,13 @@
     }
   }
 
+  const calendarMonthYear=month=>Number(demoAcademicYear?.slice(0,4)??2026)+(month<4?1:0);
   function visibleSessionRange() {
     if (viewMode === 'month') {
       const wstart = weekStart(selectedWeek, selectedSemester);
       const monthChoice = $('filter-month').value;
       const month = monthChoice === 'all' ? wstart.getMonth() : Number(monthChoice);
-      const year = month >= 4 ? 2026 : 2027;
+      const year=calendarMonthYear(month);
       return { start:ymd(new Date(year, month, 1)), end:ymd(new Date(year, month + 1, 0)) };
     }
     const start = weekStart(selectedWeek, selectedSemester);
@@ -946,6 +959,24 @@
     if (confirm('The timetable is now sourced only from 2026-09-03 - All Faculty Summaries.xlsx. Open the Faculty Dashboard to replace and synchronize the source data?')) location.href='faculty-admin.html';
   }
 
+  function reloadDemoCalendar(){
+    invalidateAllSessions();
+    sessionCache.clear();
+    sessions=[];
+    resetWorkingCalendar();
+    render();
+    void refreshSessionScope();
+  }
+  window.addEventListener('paws-academic-year-changed',event=>{
+    const year=event.detail.academicYear;
+    if(demoAcademicYear===year)return;
+    demoAcademicYear=year;listAcademicYear=year;
+    multiWeekModel.clear();comparisonScope='';
+    setInitialAcademicPeriod();
+    renderWeekControls();
+    reloadDemoCalendar();
+  });
+  window.addEventListener('paws-annual-schedule-changed',reloadDemoCalendar);
   function init() {
     setInitialAcademicPeriod();
     populateCourseFilter();
@@ -1067,7 +1098,7 @@
     $('cal-month-btn').addEventListener('click', () => switchCalendarView('month'));
     $('cal-list-btn').addEventListener('click', () => switchCalendarView('list'));
     $('cal-compare-btn').addEventListener('click',()=>switchCalendarView('compare'));
-    $('list-academic-year').addEventListener('change',event=>{listAcademicYear=event.target.value;render()});
+    $('list-academic-year').addEventListener('change',event=>{if(window.PAWS_YEAR_CONTEXT)window.PAWS_YEAR_CONTEXT.select(event.target.value);else{listAcademicYear=event.target.value;render()}});
     $('list-session-mode').addEventListener('change',event=>{listSessionMode=event.target.value;renderList()});
     $('color-toggle').addEventListener('click', () => { colorsOn = !colorsOn; $('color-toggle').textContent = `Colors: ${colorsOn ? 'On' : 'Off'}`; render(); });
     $('dark-toggle').addEventListener('click', () => { document.documentElement.classList.toggle('dark'); $('dark-toggle').textContent = document.documentElement.classList.contains('dark') ? 'Light' : 'Moon'; });
@@ -1268,7 +1299,8 @@
 
   function calendarSourceSessions() {
     const scope=workingActivityScope(workingActivityRange());
-    const rows=currentUser&&workingCalendarScope===JSON.stringify(scope)?[...sessions,...workingCalendarRows]:sessions;
+    const source=currentUser&&workingCalendarScope===JSON.stringify(scope)?[...sessions,...workingCalendarRows]:sessions;
+    const rows=demoAcademicYear?source.filter(row=>!row.academicYear||row.academicYear===demoAcademicYear):source;
     // Testing site only: lets testing-only-features.js add University Closures.
     return window.UCVM_TESTING_ONLY?.calendarRows?window.UCVM_TESTING_ONLY.calendarRows(rows):rows;
   }
@@ -1290,7 +1322,7 @@
     const week = weekStart(selectedWeek, selectedSemester);
     if (viewMode === 'day') { const date=addDays(week,selectedDayIndex);return {start:ymd(date),end:ymd(addDays(date,1))}; }
     if (viewMode === 'month') {
-      const choice=$('filter-month').value,month=choice==='all'?week.getMonth():Number(choice),year=month>=4?2026:2027;
+      const choice=$('filter-month').value,month=choice==='all'?week.getMonth():Number(choice),year=calendarMonthYear(month);
       return {start:ymd(new Date(year,month,1)),end:ymd(new Date(year,month+1,1))};
     }
     if (viewMode === 'list') {
@@ -1645,7 +1677,7 @@
     const wstart = weekStart(selectedWeek, selectedSemester);
     const monthChoice = $('filter-month').value;
     const month = monthChoice === 'all' ? wstart.getMonth() : Number(monthChoice);
-    const year = month >= 4 ? 2026 : 2027;
+    const year=calendarMonthYear(month);
     const first = new Date(year, month, 1); const last = new Date(year, month + 1, 0);
     $('cal-label').textContent = first.toLocaleDateString('en-CA', { month: 'long', year: 'numeric' });
     let monday = new Date(first);
@@ -1676,8 +1708,8 @@
 
   function renderList(){
     if(reviewingSelection){renderSelectionEditor();return}
-    const anchor=weekStart(selectedWeek,selectedSemester),baseYear=anchor.getFullYear()-(anchor.getMonth()<4?1:0),currentYear=`${baseYear}-${String(baseYear+1).slice(-2)}`;
-    const years=[...new Set([...sessions.map(session=>String(session.academicYear||'').trim()).filter(Boolean),...[-1,0,1].map(offset=>`${baseYear+offset}-${String(baseYear+offset+1).slice(-2)}`)])].sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}));
+    const anchor=weekStart(selectedWeek,selectedSemester),baseYear=anchor.getFullYear()-(anchor.getMonth()<4?1:0),currentYear=demoAcademicYear||`${baseYear}-${String(baseYear+1).slice(-2)}`;
+    const years=window.PAWS_YEAR_CONTEXT?.years()??[...new Set([...sessions.map(session=>String(session.academicYear||'').trim()).filter(Boolean),...[-1,0,1].map(offset=>`${baseYear+offset}-${String(baseYear+offset+1).slice(-2)}`)])].sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}));
     if(!years.includes(listAcademicYear))listAcademicYear=currentYear;
     const yearSelect=$('list-academic-year');
     if(yearSelect){const options=years.map(year=>`<option value="${escapeHtml(year)}" ${year===listAcademicYear?'selected':''}>${escapeHtml(year)}</option>`).join('');if(yearSelect.innerHTML!==options)yearSelect.innerHTML=options;yearSelect.value=listAcademicYear}
@@ -1886,7 +1918,7 @@
   }
 
   function canRequestTimetableSwap(session) {
-    return !window.UCVM_PAWS_DEMO_API?.isReadOnlyAdministrator?.(currentUser?.role)&&!session.isCcc&&session.assignedToViewer!==false&&currentUser&&window.PAWS_SWAP&&scheduleSource==='vetmed-ops';
+    return !session.annualWorkspace&&!window.UCVM_PAWS_DEMO_API?.isReadOnlyAdministrator?.(currentUser?.role)&&!session.isCcc&&session.assignedToViewer!==false&&currentUser&&window.PAWS_SWAP&&scheduleSource==='vetmed-ops';
   }
 
   function openSessionDetail(id, currentSession = null) {
@@ -1897,8 +1929,8 @@
       $('detail-close').onclick=closeModal;return;
     }
     if (!s.isCcc && String(s.type).toUpperCase() === 'LAB' && window.UCVM_LAB_DETAIL) return openLabSessionDetail(s);
-    const edit = !s.isCcc&&canEditExistingSqlSession()&&window.UCVM_PAWS_DATA?.sessionEditEnabled?.() ? `<button class="btn btn-primary" id="detail-edit">Edit Session</button>` : '';
-    const assignmentEdit = !s.isCcc&&s.assignmentManagementAvailable===true&&canEditExistingSqlSession()&&window.UCVM_PAWS_DATA?.sessionEditEnabled?.() ? `<button class="btn btn-secondary" id="detail-assignments">Manage Instructors</button>` : '';
+    const edit = !s.annualWorkspace&&!s.isCcc&&canEditExistingSqlSession()&&window.UCVM_PAWS_DATA?.sessionEditEnabled?.() ? `<button class="btn btn-primary" id="detail-edit">Edit Session</button>` : '';
+    const assignmentEdit = !s.annualWorkspace&&!s.isCcc&&s.assignmentManagementAvailable===true&&canEditExistingSqlSession()&&window.UCVM_PAWS_DATA?.sessionEditEnabled?.() ? `<button class="btn btn-secondary" id="detail-assignments">Manage Instructors</button>` : '';
     const swap = canRequestTimetableSwap(s) ? `<button class="btn btn-primary" id="detail-swap">SWAP request</button>` : '';
     const labDetails = Array.isArray(s.labDetails) && s.labDetails.length > 1
       ? `<div class="login-cheatsheet"><strong>Lab stations / activities</strong><br><br>${s.labDetails.map(d => `<div style="margin-bottom:8px"><strong>${escapeHtml(d.topic)}</strong>${d.instructor ? `<br>${escapeHtml(displayFacultyList(d.instructor))}` : ''}${d.room ? `<br><span style="color:var(--text-3)">${escapeHtml(d.room)}</span>` : ''}</div>`).join('')}</div>`

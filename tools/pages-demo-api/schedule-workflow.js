@@ -31,6 +31,9 @@ function createScheduleWorkflow({store}={}){
  function requireADC(uid){const a=actor(uid);if(!ADC.has(role(a)))error('ROLE_DENIED','ADC or Developer is required to publish schedule');return a}
  function requireADFAD(uid){const a=actor(uid);if(!ADFAD.has(role(a)))error('ROLE_DENIED','ADFAD or Developer must confirm faculty');return a}
  const year=()=>store.tables.academicYear;
+ function assertScheduleOwner(academicYear,code){
+  if(store.annual?.readOnly(academicYear,code))error('STALE_REVISION','Open Academic Years to edit this course.');
+ }
  function course(code){
   const key=value(code).toUpperCase(),all=arr(store.tables.courses);
   const exact=all.find(x=>value(x.courseCode).toUpperCase()===key);
@@ -129,6 +132,7 @@ function createScheduleWorkflow({store}={}){
   if(draft.revision!==p.expectedRevision)error('STALE_REVISION','Reload the current ADC draft before publishing.');
   if(draft.publishedSessionId)error('DUPLICATE_SESSION','This ADC draft has already been published.');
   const d=draft.values,c=validate(d);extraRequired(d);
+  assertScheduleOwner(year(),c.courseCode);
   // Two independently approved LAB stations may share the same Course, date
   // and interval, especially when Topic and room are still blank. Only the
   // originating draft ID is idempotent: the same draft cannot publish twice.
@@ -156,6 +160,7 @@ function createScheduleWorkflow({store}={}){
   requireADFAD(uid);
   const s=store.tables.sessions.find(x=>x.id===p?.sessionId);
   if(!s)error('NOT_FOUND','An existing published Course Session is required.');
+  assertScheduleOwner(s.academicYear,s.courseCode);
   // New ADC-published LAB Sessions must complete operational booking before
   // ADFAD confirms instructors. Legacy Sessions retain their prior approval flow.
   if(s.sessionType==='LAB'&&s.scheduleStatus==='published'){
@@ -259,7 +264,7 @@ function createScheduleWorkflow({store}={}){
      const normalized=normalizeImported(row);d=normalized.d;
      if(!/^[1-4]$/.test(normalized.sourceYear))problems.push('Curriculum Year (1-4) is required.');
      else {c=validate(d);if(String(c.curriculumYear)!==normalized.sourceYear)problems.push('Curriculum Year does not match the Course Catalog.');}
-     if(!problems.length)extraRequired(d);
+     if(!problems.length){assertScheduleOwner(d.academicYear,c.courseCode);extraRequired(d);}
     }catch(e){problems.push(e.message);}
    }
    const item={rowNumber,normalized:d?{...d,curriculumYear:c?String(c.curriculumYear):''}:null,errors:problems};
@@ -285,6 +290,7 @@ function createScheduleWorkflow({store}={}){
   if(!preview.valid)error('IMPORT_VALIDATION',preview.invalidCount+' invalid row(s). Review the preview before publishing.');
   const prepared=preview.items.map((item,i)=>{
    const d=item.normalized,c=course(d.courseCode),id=uuidFor('adc-bulk:'+batchId+':'+(i+1));
+   assertScheduleOwner(year(),c.courseCode);
    return makePublishedSession(d,c,id,uid);
   });
   // In-memory staging is complete. Commit all rows in one transaction to
@@ -325,7 +331,7 @@ function createScheduleWorkflow({store}={}){
   }
   const scoped=s=>arr(u.labScopes).some(scope=>scope.academicYear===s.academicYear&&String(scope.curriculumYear)===String(s.curriculumYear)&&scope.courseCode===s.courseCode);
   for(const s of arr(store.tables.sessions)){
-   if(s.academicYear!==year()||s.scheduleStatus!=='published')continue;
+   if(s.academicYear!==year()||s.scheduleStatus!=='published'||store.annual?.readOnly(s.academicYear,s.courseCode))continue;
    const groups={},key=JSON.stringify({academicYear:s.academicYear,curriculumYear:String(s.curriculumYear),courseCode:s.courseCode,date:s.date});
    const release=store.tables.extra?.labScheduling?.blocks?.[key]?.publications?.at(-1)?.public;
    const labPublished=arr(release?.stations).some(st=>st.sessionId===s.id);
@@ -352,6 +358,7 @@ function createScheduleWorkflow({store}={}){
  function completeDetails(uid,p){
   const a=actor(uid),s=arr(store.tables.sessions).find(x=>x.id===p?.sessionId&&x.scheduleStatus==='published'&&x.academicYear===year());
   if(!s)error('NOT_FOUND','Published Course Session not found.');
+  assertScheduleOwner(s.academicYear,s.courseCode);
   if(p.expectedVersion!==Number(s.scheduleVersion||1))error('STALE_REVISION','Course details changed; reload Work Queue.');
   const settings=rules(),changed={};
   for(const [from,to] of [['title','topic'],['room','room']]){

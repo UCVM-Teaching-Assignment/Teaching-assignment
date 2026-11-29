@@ -12,7 +12,9 @@ const SESSION_CREATE_FIELDS = new Set(['academicYear', 'curriculumYear', 'course
 const SESSION_ASSIGNMENT_FIELDS = new Set(['facultyId', 'teachingRole']);
 const SESSION_CREATE_TYPES = new Set(['LEC', 'LAB', 'SRL', 'Quiz/Midterm', 'OSCE', 'Exam']);
 const SESSION_BATCH_MAX_ROWS = 200;
+const annualCourseWriterError = {status:409,code:'USE_ANNUAL_WORKSPACE',message:'Open Academic Years to edit this course.'};
 const SESSION_CREATE_SQL_ERRORS = new Map([
+  [59069, annualCourseWriterError],
   [51250, { status: 400, code: 'INVALID_SESSION_VALUES' }],
   [51251, { status: 400, code: 'COURSE_NOT_FOUND' }],
   [51252, { status: 400, code: 'SESSION_DATE_OUTSIDE_ACADEMIC_YEAR' }],
@@ -22,6 +24,7 @@ const SESSION_CREATE_SQL_ERRORS = new Map([
   [56551, { status: 422, code: 'FACULTY_START_DATE_CONFLICT' }]
 ]);
 const SESSION_ASSIGNMENT_SQL_ERRORS = new Map([
+  [59069, annualCourseWriterError],
   [51260, { status: 404, code: 'SESSION_NOT_FOUND' }],
   [51261, { status: 400, code: 'SESSION_FACULTY_INVALID' }],
   [51262, { status: 409, code: 'ASSIGNMENT_HAS_RECORDED_DATA' }],
@@ -33,6 +36,7 @@ const { writeDisabled } = require('./write-gates');
 const result = (status, body) => ({ status, body });
 const text = value => (value === null || value === undefined ? '' : String(value).trim());
 const SESSION_EDIT_SQL_ERRORS = new Map([
+  [59069, annualCourseWriterError],
   [51242, { status: 400, code: 'INVALID_SESSION_VALUES', message: 'The session values are invalid.' }],
   [51243, { status: 400, code: 'COURSE_NOT_FOUND', message: 'The course code was not found.' }],
   [51244, { status: 409, code: 'SESSION_ACADEMIC_YEAR_INVALID', message: 'The session academic year is invalid.' }],
@@ -334,7 +338,7 @@ function createDataApi({
       } catch (failure) {
         const sqlNumber = Number(failure?.number ?? failure?.originalError?.info?.number);
         const known = SESSION_CREATE_SQL_ERRORS.get(sqlNumber);
-        if (known) return result(known.status, { error: { code: known.code, message: 'The session could not be created with those values.' } });
+        if (known) return result(known.status, { error: { code: known.code, message: known.message || 'The session could not be created with those values.' } });
         return result(503, { error: { code: 'SQL_UNAVAILABLE', message: 'The SQL write service is temporarily unavailable.' } });
       }
     },
@@ -368,7 +372,7 @@ function createDataApi({
           const rowMatch = known.code === 'DUPLICATE_SESSION_CONFLICT' && String(failure?.message || '').match(/\brow\s+(\d+)\b/i);
           return result(known.status, { error: {
             code: known.code,
-            message: 'The session batch conflicts with canonical schedule data or a prior request.',
+            message: known.message || 'The session batch conflicts with canonical schedule data or a prior request.',
             ...(rowMatch ? { details: [{ row: Number(rowMatch[1]), code: known.code }] } : {})
           } });
         }
@@ -398,7 +402,7 @@ function createDataApi({
       } catch (failure) {
         const sqlNumber = Number(failure?.number ?? failure?.originalError?.info?.number);
         const known = SESSION_ASSIGNMENT_SQL_ERRORS.get(sqlNumber);
-        if (known) return result(known.status, { error: { code: known.code, message: 'The assignment request could not be applied.' } });
+        if (known) return result(known.status, { error: { code: known.code, message: known.message || 'The assignment request could not be applied.' } });
         return result(503, { error: { code: 'SQL_UNAVAILABLE', message: 'The SQL write service is temporarily unavailable.' } });
       }
     }

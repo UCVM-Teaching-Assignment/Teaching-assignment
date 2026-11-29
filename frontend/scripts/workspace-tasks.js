@@ -6,6 +6,7 @@
  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  let panel,button,adapter,generation=0,owner=null,started=false,year='',years=[],params={},query='',mode='all';
  let tasks=[],navigation=[],requests=[],workflowTasks=[],total=0,nextCursor=null,errors=[],notice='',loading=false,reviewBusy=false,facets={faculty:[],courses:[]};
+ const academicYearOf=date=>{const n=Number(date.slice(0,4))-(date.slice(5,7)<'05'?1:0);return n+'-'+String((n+1)%100).padStart(2,'0');};
  const currentOwner=()=>adapter?.identity?.()||String(Boolean(adapter?.hasUser()));
  const current=token=>token===generation&&adapter?.hasUser()&&owner===currentOwner();
  const pref=()=>{try{return localStorage.getItem('paws-tasks-open')!=='false';}catch(_){return true;}};
@@ -33,7 +34,7 @@
   if(!panel)return;
   const visibleNavigation=navigation.filter(navigationVisible),count=total+visibleNavigation.length+requests.length+workflowTasks.length;
   button.textContent=loading?'Work Queue (…)':`Work Queue${count||errors.length?' ('+count+(errors.length?'+':'')+')':''}`;
-  panel.querySelector('.workspace-task-caption').textContent=loading?'Loading authorized work…':`${total} schedule issues · ${workflowTasks.length} office to-dos · All weeks · Authorized scope`;
+  panel.querySelector('.workspace-task-caption').textContent=loading?'Loading authorized work…':`${year?year+' · ':''}${total} schedule issues · ${workflowTasks.length} office to-dos · All weeks · Authorized scope`;
   panel.querySelectorAll('[data-filter]').forEach(node=>node.setAttribute('aria-pressed',String(node.dataset.filter===mode)));
   const issueCards=mode==='requests'?[]:tasks.filter(matchesSearch).map(card);
   const otherItems=[...(mode==='requests'?[]:visibleNavigation),...(mode==='schedule'?[]:requests)].filter(matchesSearch);
@@ -83,20 +84,21 @@
   const token=++generation;
   if(!adapter.hasUser()){resetIdentity();owner=null;loading=false;notice='';render();button.hidden=true;panel.hidden=true;document.body.classList.remove('workspace-tasks-open');return;}
   const identity=currentOwner();if(owner!==identity){resetIdentity();owner=identity;}
+  year=root.PAWS_YEAR_CONTEXT?.selected()||year||adapter.academicYear?.()||'';
   button.hidden=false;if(!started){started=true;toggle(pref());}
   if(!append)clearData();loading=true;notice=message;render();
   if(!append){
    const results=await Promise.allSettled([adapter.allSessions(),root.UCVM_PAWS_DATA.swapQueue(),root.PAWS_SCHEDULE_OFFICE_UI?.workQueue?.()||root.PAWS_SCHEDULE_BULK_UI?.workQueue?.()||Promise.resolve([])]);
    if(!current(token))return;
-   if(results[2].status==='fulfilled')workflowTasks=Array.isArray(results[2].value)?results[2].value:[];
+   if(results[2].status==='fulfilled')workflowTasks=Array.isArray(results[2].value)?results[2].value.filter(row=>row.academicYear?row.academicYear===year:row.date?academicYearOf(row.date)===year:!root.PAWS_YEAR_CONTEXT||year===root.UCVM_PAWS_DEMO_API.store.tables.academicYear):[];
    else errors.push('LAB/ADFAD Work Queue could not be loaded. Check the Testing API and retry.');
-   if(results[1].status==='fulfilled')requests=(results[1].value.requests||[]).filter(row=>!['applied','approved','rejected','withdrawn'].includes(String(row.status).toLowerCase())).map(row=>({id:row.requestId,kind:'requests',title:'SWAP · '+(row.courseCode||'Session'),reason:[row.status,row.nextStage].filter(Boolean).join(' · '),date:row.date}));
+   if(results[1].status==='fulfilled')requests=(results[1].value.requests||[]).filter(row=>(!root.PAWS_YEAR_CONTEXT||row.academicYear===year)&&!['applied','approved','rejected','withdrawn'].includes(String(row.status).toLowerCase())).map(row=>({id:row.requestId,kind:'requests',title:'SWAP · '+(row.courseCode||'Session'),reason:[row.status,row.nextStage].filter(Boolean).join(' · '),date:row.date}));
    else errors.push('SWAP requests could not be loaded. Retry to refresh.');
    if(results[0].status==='fulfilled'){
-    const sessions=results[0].value;years=[...new Set([...sessions.map(s=>String(s.academicYear||'')),year].filter(Boolean))].sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}));
+    const sessions=results[0].value;years=[...new Set([...(root.PAWS_YEAR_CONTEXT?.years()??[]),...sessions.map(s=>String(s.academicYear||'')),year].filter(Boolean))].sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}));
     if(!years.includes(year))year=years.includes(adapter.academicYear?.())?adapter.academicYear():years[0]||'';
     navigation=sessions.filter(s=>String(s.academicYear)===year&&['before','after'].includes(adapter.disposition(s).disposition)).map(s=>({id:s.id,kind:'schedule',title:'VETM '+(s.course||'Unknown course'),courseCode:s.course,topic:s.topic,reason:adapter.reason(s,adapter.disposition(s).disposition),date:s.date}));
-   }else{year='';years=[];errors.push('Schedule scope could not be loaded. Retry to refresh.');}
+   }else{errors.push('Schedule scope could not be loaded. Retry to refresh.');}
   }
   try{
    if(Boolean(params.start)!==Boolean(params.end)){errors.push('Choose both date bounds to filter the schedule.');}
@@ -121,10 +123,18 @@
   panel.innerHTML=`<div class="workspace-task-heading"><h2>Work Queue</h2><button type="button" data-close aria-label="Close Work Queue">×</button></div><p class="workspace-task-caption">All weeks · Your authorized scope</p><label class="workspace-task-search">Search loaded tasks<input type="search" data-task-search placeholder="Faculty, course or issue"></label><details class="workspace-task-filters"><summary>Schedule filters</summary><label>Academic year<select aria-label="Academic year" data-task-year></select></label><div class="workspace-task-date-filters"><label>From date<input type="date" data-task-filter="start"></label><label>Before date<input type="date" data-task-filter="end"></label></div><label>Faculty<select aria-label="Faculty" data-task-filter="facultyKey"></select></label><label>Course<select aria-label="Course" data-task-filter="courseCode"></select></label><label>Conflict type<select aria-label="Conflict type" data-task-filter="type"><option value="">All issue types</option>${Object.entries(TYPES).map(([value,label])=>`<option value="${esc(value)}">${esc(label)}</option>`).join('')}</select></label><label>Review status<select aria-label="Review status" data-task-filter="reviewStatus"><option value="">All active issues</option><option value="Unreviewed">Unreviewed</option><option value="Reviewed">Reviewed</option></select></label><label>Undated records<select aria-label="Undated records" data-task-filter="undated"><option value="">Include undated</option><option value="only">Undated only</option><option value="exclude">Dated only</option></select></label><p>Filters apply to schedule issues. SWAP requests use the search above.</p></details><div class="workspace-task-tabs"><button type="button" data-filter="all">All</button><button type="button" data-filter="schedule">Schedule</button><button type="button" data-filter="requests">Requests</button></div><div class="workspace-task-list" aria-live="polite"></div>`;
   document.body.append(panel);button.onclick=()=>{toggle(panel.hidden);if(!panel.hidden)refresh();};panel.querySelector('[data-close]').onclick=()=>toggle(false);
   panel.querySelector('[data-task-search]').oninput=event=>{query=event.target.value.toLowerCase().trim();render();};
-  panel.querySelector('[data-task-year]').onchange=event=>{year=event.target.value;refresh();};
+  panel.querySelector('[data-task-year]').onchange=event=>{if(root.PAWS_YEAR_CONTEXT)root.PAWS_YEAR_CONTEXT.select(event.target.value);else{year=event.target.value;refresh();}};
   panel.querySelectorAll('[data-task-filter]').forEach(node=>node.onchange=event=>{if(event.target.value)params[node.dataset.taskFilter]=event.target.value;else delete params[node.dataset.taskFilter];refresh();});
   panel.querySelectorAll('[data-filter]').forEach(node=>node.onclick=()=>{mode=node.dataset.filter;render();});
   toggle(pref());render();
  }
+ root.addEventListener('paws-academic-year-changed',event=>{
+  if(year!==event.detail.academicYear){
+   year=event.detail.academicYear;params={};facets={faculty:[],courses:[]};
+   panel?.querySelectorAll('[data-task-filter]').forEach(node=>{node.value='';});
+  }
+  void refresh();
+ });
+ root.addEventListener('paws-annual-schedule-changed',()=>void refresh());
  root.PAWS_TASKS=Object.freeze({configure,refresh,open(){if(!panel||!adapter?.hasUser())return;toggle(true);refresh();}});
 })(window);
