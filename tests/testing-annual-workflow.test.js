@@ -184,6 +184,25 @@ test('LAB uses annual working sources for scoped editors and hides stale or unpu
   const publicRead=(await call(context(added.id),{uid:'uid-fac-001'})).jsonBody;
   assert.equal(publicRead.capabilities.canRoster,false);
   assert.equal(publicRead.draft,undefined);
+  changed.draft.groups=[{id:'g1',code:'G1',members:[{id:'synthetic-student',name:'Synthetic Student'}]}];
+  changed.draft.rooms=[{id:'r1',label:'Synthetic Lab',resourceKey:'synthetic-lab',subspace:'A',capacity:8}];
+  const [station]=changed.draft.stations;
+  station.assignedGroupIds=['g1'];
+  station.runs[0]={...station.runs[0],roomId:'r1',mode:'groups',groupIds:['g1']};
+  const saved=await call('/api/v1/lab-scheduling/draft',{uid:'uid-lab-1',body:{
+    sessionId:added.id,expectedRevision:changed.revision,requestId:'annual-lab-draft',draft:changed.draft
+  }});
+  assert.equal(saved.status,200,JSON.stringify(saved.jsonBody));
+  assert.equal(saved.jsonBody.validation.canPublish,true,JSON.stringify(saved.jsonBody.validation));
+  const published=await call('/api/v1/lab-scheduling/publish',{uid:'uid-lab-1',body:{
+    sessionId:added.id,expectedRevision:saved.jsonBody.revision,requestId:'annual-lab-publish'
+  }});
+  assert.equal(published.status,200,JSON.stringify(published.jsonBody));
+  const visible=await call('/api/v1/lab-scheduling/public?sessionId='+added.id,{uid:'uid-fac-001'});
+  assert.equal(visible.jsonBody.publication.version,1);
+  assert.equal(visible.jsonBody.publication.stations[0].runs[0].studentCount,1);
+  assert.doesNotMatch(JSON.stringify(visible.jsonBody),/synthetic-student|Synthetic Student/);
+  assert.equal((await call('/api/v1/lab-scheduling/roster?sessionId='+added.id+'&version=1',{uid:'uid-fac-001'})).status,403);
 });
 
 test('mixed legacy bulk previews reject adopted courses without partial writes or receipts',()=>{

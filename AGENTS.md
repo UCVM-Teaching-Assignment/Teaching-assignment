@@ -5,7 +5,7 @@ Read [agent.md](agent.md), [PAWS_CONSTITUTION.md](PAWS_CONSTITUTION.md), the [en
 
 ## Repository and modes
 - Target repository: **UCVM-Teaching-Assignment/Teaching-assignment**. Work on a feature branch and reviewed PR against main; preserve unrelated work.
-- Normal PR Pages publication is the **PAWS Frontend Demo**: synthetic, browser-local data and simulated identity. The shared URL/banner identifies the actual deployed PR/SHA. Inspect `.github/workflows/github-pages-test.yml` before a release.
+- The shared Pages site runs the **PAWS Frontend Demo** with synthetic, browser-local data and simulated identity. PRs verify the candidate. The Pages workflow publishes a verified merge into `main`. Check the deployed PR and build SHA in the banner/metadata.
 - PAWS Demo sources are `frontend/` and `tools/pages-demo-api/`; build using `tools/build-paws-pages.js` and stage `--mode paws`. Its public allowlist is `tools/static-assets.paws.json`.
 - Legacy `web/` has a separate build: `tools/build-static.js`, `tools/static-assets.json`, `tools/runtime-bundles.json`. Keep its tests/build intact. Edit the source tree actually selected by the task.
 - Firebase Lab is manual, explicitly selected and restricted to **vista-teaching-lab**. Review `.github/workflows/firebase-lab-pages.yml`. Production tester-teaching and University SQL are outside this Testing target.
