@@ -32,7 +32,7 @@ function validateFacts(facts) {
     (typeof value !== 'string' || value.length <= 1000));
 }
 
-function createDoeApi({ verifyToken, findUser, repository, calculationService, worksheetService, assignmentService, manualAssignmentService, targetOverrideService, workflowPreviewService, policyService, writeGates = {} } = {}) {
+function createDoeApi({ verifyToken, findUser, repository, calculationService, worksheetService, assignmentService, manualAssignmentService, targetOverrideService, baseAllocationService, workflowPreviewService, policyService, writeGates = {} } = {}) {
   if (!verifyToken || !findUser || !repository || !calculationService) throw new TypeError('DOE API requires authentication, SQL repositories, and the calculation service.');
   async function actor(token) {
     if (!token) return { response: fail(401, 'UNAUTHENTICATED', 'A Firebase bearer token is required.') };
@@ -283,6 +283,39 @@ function createDoeApi({ verifyToken, findUser, repository, calculationService, w
           expectedRevision: payload.expectedRevision, reason: payload.reason
         });
         return { status: 200, body: { assignment: result } };
+      });
+    },
+    // AD-01: Faculty base DOE by academic year and category (dated values).
+    // Viewing is for administrator roles; the service limits edits to
+    // Developer and Owner / ADFA General.
+    async baseAllocations(token, facultyId, query = {}) {
+      const year = canonicalYear(query.academicYear);
+      if (!year) return fail(400, 'INVALID_ACADEMIC_YEAR', 'A valid Academic Year is required.');
+      return invoke(token, true, async identity => {
+        if (!baseAllocationService?.list) return fail(501, 'BASE_DOE_NOT_SUPPORTED', 'Base DOE allocations require a supported backend.');
+        const allocation = await baseAllocationService.list({ actor: { uid: identity.uid, role: identity.role }, facultyId, academicYear: year, asOf: query.asOf });
+        return ok({ baseAllocations: { ...allocation, canEdit: allocation.canEdit && writeGates.doeAdmin === true } });
+      });
+    },
+    async saveBaseAllocation(token, facultyId, payload, allocationId = null) {
+      const keys = allocationId ? ['academicYear','expectedVersion','documentReference'] : ['academicYear','expectedVersion','change'];
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(key => !keys.includes(key))) {
+        return fail(400, 'INVALID_BASE_DOE', allocationId ? 'Removing a base DOE value accepts Academic Year, expectedVersion and a document reference.' : 'Saving base DOE accepts Academic Year, expectedVersion and one change.');
+      }
+      const year = canonicalYear(payload.academicYear);
+      if (!year) return fail(400, 'INVALID_ACADEMIC_YEAR', 'A valid Academic Year is required.');
+      if (!allocationId && (!payload.change || typeof payload.change !== 'object' || Array.isArray(payload.change) ||
+          Object.keys(payload.change).some(key => !['categoryCode','allocationDoe','effectiveFrom','effectiveTo','documentReference','attachmentUrl','notes'].includes(key)))) {
+        return fail(400, 'INVALID_BASE_DOE', 'The change has unsupported fields.');
+      }
+      return invoke(token, true, async identity => {
+        if (!baseAllocationService?.save) return fail(501, 'BASE_DOE_NOT_SUPPORTED', 'Base DOE allocations require a supported backend.');
+        if (writeGates.doeAdmin !== true) return fail(503, 'WRITE_DISABLED', 'DOE writes are currently disabled.');
+        const actor = { uid: identity.uid, role: identity.role, name: identity.user.displayName, email: identity.user.email };
+        const allocation = allocationId
+          ? await baseAllocationService.remove({ actor, facultyId, academicYear: year, expectedVersion: payload.expectedVersion, allocationId, documentReference: payload.documentReference })
+          : await baseAllocationService.save({ actor, facultyId, academicYear: year, expectedVersion: payload.expectedVersion, change: payload.change });
+        return ok({ baseAllocations: { ...allocation, canEdit: allocation.canEdit && writeGates.doeAdmin === true } });
       });
     },
     async saveTargetOverride(token, facultyId, payload) {

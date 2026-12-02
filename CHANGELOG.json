@@ -2,6 +2,17 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "date": "2026-12-02",
+      "pr": 128,
+      "title": "Edit each Faculty member's base DOE by category and year (AD-01)",
+      "changes": [
+        "Developer and Owner / ADFA General can record a Faculty member's base DOE for Teaching and the ten other DOE categories, with effective dates and a required document reference (a link is optional).",
+        "A contract change partway through the year keeps both values: for example 40% to December 31 and 30% from January 1. The annual base is weighted by calendar days (36.71% in that example) and an In effect on date shows the value for any day.",
+        "The annual Teaching base becomes the Teaching target unless a whole-year Office override is set. Categories without a value for every day show Missing or Incomplete, never zero.",
+        "Administrator / ADFA Regular can view base DOE in the Faculty profile but cannot edit it. Every change appears in the administrator Change History with the document reference."
+      ]
+    },
+    {
       "date": "2026-11-29",
       "pr": 126,
       "title": "Keep academic-year scheduling and publication consistent",
