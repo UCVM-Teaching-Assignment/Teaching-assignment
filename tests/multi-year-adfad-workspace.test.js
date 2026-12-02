@@ -139,6 +139,29 @@ test('exports distinguish versions and explicit delivery while archived years re
   assert.equal(engine.getState().years[nextYear].status, 'planning');
 });
 
+test('downloading either format records Exported once and preserves explicit delivery', () => {
+  const engine = fixture();
+  const { id } = engine.generateOfficeExport(owner, firstYear, {
+    template: 'dvm-schedule', version: 'working', recipient: 'Synthetic recipient', changesOnly: false
+  });
+  assert.throws(() => engine.recordOfficeExportDownload(faculty, firstYear, id), /approval/i);
+  assert.throws(() => engine.advanceOfficeExport(owner, firstYear, id, 'Delivered'), /next delivery status/);
+  engine.recordOfficeExportDownload(owner, firstYear, id);
+  const exported = engine.getState();
+  engine.recordOfficeExportDownload(owner, firstYear, id);
+  assert.deepEqual(engine.getState(), exported);
+  assert.deepEqual(exported.audit.filter(event => event.event === 'office_export_status_changed').map(event => event.detail), [
+    { id, from: 'Generated', to: 'Exported' }
+  ]);
+  assert.throws(() => engine.advanceOfficeExport(owner, firstYear, id, 'Exported'), /next delivery status/);
+  engine.advanceOfficeExport(owner, firstYear, id, 'Delivered');
+  const delivered = engine.getState();
+  engine.recordOfficeExportDownload(owner, firstYear, id);
+  assert.deepEqual(engine.getState(), delivered);
+  engine.advanceOfficeExport(owner, firstYear, id, 'Confirmed Received');
+  assert.equal(engine.getOfficeProgress(owner, firstYear).exports[0].status, 'Confirmed Received');
+});
+
 
 test('Calendar layers use the actual same-year source and freeze at archive', () => {
   const live = structuredClone(original);
