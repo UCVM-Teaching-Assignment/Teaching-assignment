@@ -2,6 +2,15 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "date": "2026-12-01",
+      "pr": 127,
+      "title": "Fix overlapping schedule downloads in the Testing Demo",
+      "changes": [
+        "Download Excel and CSV from the same schedule export without a false status error. The receipt changes to Exported only once.",
+        "Cancel pending downloads when the academic year, demo role, or workspace session changes. Recording delivery and receipt still requires a separate action."
+      ]
+    },
+    {
       "date": "2026-11-29",
       "pr": 126,
       "title": "Keep academic-year scheduling and publication consistent",
