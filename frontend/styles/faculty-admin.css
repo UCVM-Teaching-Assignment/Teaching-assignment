@@ -169,3 +169,16 @@ body{font-family:"Segoe UI",Arial,Helvetica,sans-serif;background:var(--bg);colo
 /* UX-07: inline AFC date edit (ADFA office) */
 .afc-date-edit-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:6px 0}
 .afc-date-edit-form label{display:flex;flex-direction:column;gap:4px;font-size:12px}
+
+/* AD-01 base DOE allocations */
+.p4-doe-base-section .p4-base-target{margin:8px 0;padding:8px 10px;border-left:3px solid var(--uc-red);background:var(--surface2)}
+.p4-doe-base-section .p4-base-asof{display:block;max-width:220px;margin:6px 0 10px;padding:0;border:0}
+.p4-doe-base-section .p4-base-asof .input{max-width:200px}
+.p4-doe-base-section .p4-base-missing{color:#92400e;font-weight:600}
+.p4-doe-base-section .p4-base-entry{padding:3px 0}
+.p4-doe-base-section .p4-base-ref{color:var(--muted)}
+.p4-doe-base-section .p4-base-remove-confirm{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0}
+.p4-doe-base-section .p4-base-fields{display:grid;grid-template-columns:1.4fr .7fr 1fr 1fr;gap:9px;align-items:end}
+.p4-doe-base-section .p4-base-wide{grid-column:1/-1}
+@media(max-width:700px){.p4-doe-base-section .p4-base-fields{grid-template-columns:1fr 1fr}}
+.faculty-base-doe-host{grid-column:1/-1}
