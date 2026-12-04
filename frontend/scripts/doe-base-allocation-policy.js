@@ -13,19 +13,25 @@
   if(root)root.PAWS_DOE_BASE_ALLOCATION=api;
 })(typeof window==='undefined'?null:window,function(){
   'use strict';
+  // AD-02: Teaching, Research and Service are the base categories. The other
+  // eight are a breakdown of Teaching (parent 'teaching'): they never add to
+  // the total. Rows marked legacyAdditive (an import that treated them as
+  // additive) keep counting on top, so historical totals do not change.
   const CATEGORIES=Object.freeze([
-    {code:'teaching',label:'Teaching'},
-    {code:'research',label:'Research'},
-    {code:'scholarly_activity',label:'Scholarly activity'},
-    {code:'service_admin',label:'Service / administration'},
-    {code:'contract_admin',label:'Contract administration'},
-    {code:'clinical_teaching',label:'Clinical teaching'},
-    {code:'clinical_activity_ppvm',label:'Clinical activity (PPVM)'},
-    {code:'clinical_unsorted',label:'Clinical (unsorted)'},
-    {code:'ppvm_cost_share',label:'PPVM cost share'},
-    {code:'onboarding',label:'Onboarding'},
-    {code:'other',label:'Other'}
+    {code:'teaching',label:'Teaching',parent:null},
+    {code:'clinical_teaching',label:'Clinical teaching',parent:'teaching'},
+    {code:'clinical_activity_ppvm',label:'Clinical activity (PPVM)',parent:'teaching'},
+    {code:'clinical_unsorted',label:'Clinical (unsorted)',parent:'teaching'},
+    {code:'scholarly_activity',label:'Scholarly activity',parent:'teaching'},
+    {code:'ppvm_cost_share',label:'PPVM cost share',parent:'teaching'},
+    {code:'contract_admin',label:'Contract administration',parent:'teaching'},
+    {code:'onboarding',label:'Onboarding',parent:'teaching'},
+    {code:'other',label:'Other',parent:'teaching'},
+    {code:'research',label:'Research',parent:null},
+    {code:'service_admin',label:'Service',parent:null}
   ].map(Object.freeze));
+  const BASE_CODES=Object.freeze(['teaching','research','service_admin']);
+  const SUB_CODES=Object.freeze(CATEGORIES.filter(c=>c.parent==='teaching').map(c=>c.code));
   const CODES=new Set(CATEGORIES.map(c=>c.code));
   const DAY=86400000;
   const text=v=>String(v??'').trim();
@@ -118,5 +124,34 @@
     return h1.toString(16).padStart(8,'0')+h2.toString(16).padStart(8,'0');
   }
   const label=code=>CATEGORIES.find(c=>c.code===code)?.label||code;
-  return Object.freeze({CATEGORIES,CODES,yearBounds,validDate,addDays,daysBetween,annualBase,valueOn,validateChange,planChange,versionToken,label,round});
+  const EPS=0.000001;
+  function previousYear(academicYear){const b=yearBounds(academicYear),start=Number(b.start.slice(0,4))-1;return `${start}-${String((start+1)%100).padStart(2,'0')}`;}
+  // Totals and warnings for one Faculty member and year. `values` maps each
+  // category code to its annual result ({value, complete, missing, ...}) or to a
+  // plain number (year-end values for carry-forward). Missing stays Missing.
+  function summarize(values,fte,{legacyAdditive=[]}={}){
+    const get=code=>{const v=values[code];if(v===null||v===undefined)return {value:null,missing:true,complete:false};if(typeof v==='number')return {value:v,missing:false,complete:true};return {value:v.value??null,missing:v.missing===true,complete:v.complete===true};};
+    const flags=[];
+    for(const code of BASE_CODES){const v=get(code);if(v.missing)flags.push({code:'MISSING',category:code,message:`${label(code)} is missing.`});else if(!v.complete)flags.push({code:'INCOMPLETE',category:code,message:`${label(code)} does not cover the whole year.`});}
+    const additive=new Set(legacyAdditive);
+    let breakdown=0,hasBreakdown=false,extra=0;
+    for(const code of SUB_CODES){const v=get(code);if(v.value===null)continue;if(additive.has(code))extra+=v.value;else{breakdown+=v.value;hasBreakdown=true;}}
+    const teaching=get('teaching').value;
+    if(hasBreakdown&&teaching!==null&&breakdown>teaching+EPS)flags.push({code:'BREAKDOWN_EXCEEDS_TEACHING',category:'teaching',message:`Teaching breakdown (${round(breakdown,2)}%) is more than Teaching (${round(teaching,2)}%).`});
+    const baseComplete=BASE_CODES.every(code=>get(code).complete&&get(code).value!==null);
+    const total=baseComplete?round(BASE_CODES.reduce((n,code)=>n+get(code).value,0)+extra):null;
+    const fteNumber=fte===null||fte===undefined||String(fte).trim()===''?null:Number(fte);
+    const expected=Number.isFinite(fteNumber)?round(fteNumber*100):null;
+    if(expected===null)flags.push({code:'FTE_MISSING',category:null,message:'FTE is not recorded.'});
+    else if(total!==null&&Math.abs(total-expected)>EPS)flags.push({code:'TOTAL_NOT_FTE',category:null,message:`Total base DOE ${round(total,2)}% does not equal FTE × 100 (${round(expected,2)}%).`});
+    return {totalDoe:total,expectedDoe:expected,teachingBreakdownDoe:hasBreakdown?round(breakdown):null,flags,valid:flags.length===0};
+  }
+  // Value of each category on the last day of an academic year: what a
+  // "same as last year" confirmation carries forward for the whole next year.
+  function yearEndValues(rows,academicYear){
+    const end=yearBounds(academicYear).end,out={};
+    for(const c of CATEGORIES){const v=valueOn(rows.filter(r=>r.categoryCode===c.code),end);if(v!==null)out[c.code]=v;}
+    return out;
+  }
+  return Object.freeze({CATEGORIES,CODES,BASE_CODES,SUB_CODES,yearBounds,previousYear,validDate,addDays,daysBetween,annualBase,valueOn,validateChange,planChange,versionToken,label,round,summarize,yearEndValues});
 });

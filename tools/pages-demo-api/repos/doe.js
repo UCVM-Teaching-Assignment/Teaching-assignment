@@ -4,6 +4,7 @@
 // Beta server uses (server/src/domain/doe-calculator.js).
 const { resolveTeachingDoe, resolveRoleDoe, calculateSupervisionDoe } = require('../../../server/src/domain/doe-calculator.js');
 const { uuidFor, mulberry32 } = require('../ids.js');
+const { baseDoeSeedRows } = require('../base-doe-seed.js');
 const { clone, sqlError, teachingRows } = require('./core.js');
 
 const RESERVE = { splitThreshold: 20, splitRatio: 0.5, highTeachingTraineeCeiling: 15, teachingFocusedTraineeCeiling: 20, rollingAverageYears: 3 };
@@ -222,18 +223,32 @@ function createDoeTargetOverrideRepository(store) {
 // categories). Seeded from each existing Teaching target as one full-year
 // Teaching value; other categories start Missing (synthetic values are AD-02).
 function createDoeBaseAllocationRepository(store) {
-  const all = () => store.bag('doeBaseAllocations', () => store.tables.targets.filter(row => row.active !== false && row.contractTeachingDoe !== null && row.contractTeachingDoe !== undefined).map(row => {
-    const start = Number(String(row.academicYear).slice(0, 4));
-    return { allocationId: uuidFor(`base-doe:${row.facultyId}:${row.academicYear}:teaching`), facultyId: row.facultyId, academicYear: row.academicYear, categoryCode: 'teaching', allocationDoe: row.contractTeachingDoe, effectiveFrom: `${start}-05-01`, effectiveTo: `${start + 1}-04-30`, documentReference: row.source || 'Faculty Master List (synthetic)', attachmentUrl: null, notes: null, active: true, createdAtUtc: '2026-07-01T00:00:00.000Z', updatedAtUtc: '2026-07-01T00:00:00.000Z', createdBy: 'seed' };
-  }));
+  const all = () => store.bag('doeBaseAllocations', () => {
+    const teaching = store.tables.targets.filter(row => row.active !== false && row.contractTeachingDoe !== null && row.contractTeachingDoe !== undefined).map(row => {
+      const start = Number(String(row.academicYear).slice(0, 4));
+      return { allocationId: uuidFor(`base-doe:${row.facultyId}:${row.academicYear}:teaching`), facultyId: row.facultyId, academicYear: row.academicYear, categoryCode: 'teaching', allocationDoe: row.contractTeachingDoe, effectiveFrom: `${start}-05-01`, effectiveTo: `${start + 1}-04-30`, documentReference: row.source || 'Faculty Master List (synthetic)', attachmentUrl: null, notes: null, active: true, createdAtUtc: '2026-07-01T00:00:00.000Z', updatedAtUtc: '2026-07-01T00:00:00.000Z', createdBy: 'seed' };
+    });
+    // AD-02: approved synthetic Research / Service (2026-27) and the two
+    // Testing-only 2027-28 warning examples, with their Teaching targets.
+    const seed = baseDoeSeedRows({ faculty: store.tables.faculty, uuidFor });
+    for (const target of seed.targets) if (!store.tables.targets.some(t => t.facultyId === target.facultyId && t.academicYear === target.academicYear)) store.tables.targets.push(target);
+    return [...teaching, ...seed.rows];
+  });
+  const confirmations = () => store.bag('doeBaseConfirmations', () => ({}));
   return {
     async getFacultyBaseAllocations(facultyId, academicYear) {
       if (!store.tables.faculty.some(row => row.facultyId === facultyId)) return null;
       const target = store.tables.targets.find(row => row.facultyId === facultyId && row.academicYear === academicYear && row.active !== false);
-      return { rows: all().filter(row => row.facultyId === facultyId && row.academicYear === academicYear).map(clone), target: target ? clone(target) : null };
+      const member = store.tables.faculty.find(row => row.facultyId === facultyId);
+      const confirmation = confirmations()[`${facultyId}|${academicYear}`];
+      return { rows: all().filter(row => row.facultyId === facultyId && row.academicYear === academicYear).map(clone), target: target ? clone(target) : null, fte: member.fte ?? null, displayName: member.displayName || '', confirmation: confirmation ? clone(confirmation) : null };
     },
-    async saveFacultyBaseAllocations({ facultyId, academicYear, rows, teachingTarget, auditRecord }) {
+    async listBaseAllocationFaculty() {
+      return store.tables.faculty.map(row => ({ facultyId: row.facultyId, displayName: row.displayName, active: row.active !== false }));
+    },
+    async saveFacultyBaseAllocations({ facultyId, academicYear, rows, teachingTarget, auditRecord, confirmation }) {
       const list = all();
+      if (confirmation !== undefined) { if (confirmation) confirmations()[`${facultyId}|${academicYear}`] = clone(confirmation); else delete confirmations()[`${facultyId}|${academicYear}`]; }
       for (let i = list.length - 1; i >= 0; i--) if (list[i].facultyId === facultyId && list[i].academicYear === academicYear) list.splice(i, 1);
       list.push(...rows.map(clone));
       if (teachingTarget) {
@@ -241,7 +256,7 @@ function createDoeBaseAllocationRepository(store) {
         if (!row) { row = { doeFacultyTargetId: uuidFor(`target:${facultyId}:${academicYear}`), facultyId, academicYear, active: true, overrideDoe: null, overrideReason: null, overrideNotes: null, policyVersionId: null }; store.tables.targets.push(row); }
         Object.assign(row, { contractTeachingDoe: teachingTarget.contractTeachingDoe, effectiveTargetDoe: teachingTarget.effectiveTargetDoe, source: teachingTarget.source, updatedBy: auditRecord.actorUid, updatedAt: auditRecord.changedAt });
       }
-      store.audit({ domain: 'doe', changeType: auditRecord.action, facultyId, actorFirebaseUid: auditRecord.actorUid, before: { categoryCode: auditRecord.categoryCode, academicYear, values: auditRecord.before }, after: { categoryCode: auditRecord.categoryCode, academicYear, values: auditRecord.after, documentReference: auditRecord.documentReference } });
+      store.audit({ domain: 'doe', changeType: auditRecord.action, facultyId, actorFirebaseUid: auditRecord.actorUid, before: { categoryCode: auditRecord.categoryCode, academicYear, values: auditRecord.before }, after: { categoryCode: auditRecord.categoryCode, academicYear, values: auditRecord.after, documentReference: auditRecord.documentReference, ...(auditRecord.sourceAcademicYear ? { sourceAcademicYear: auditRecord.sourceAcademicYear } : {}) } });
       store.commit();
     }
   };

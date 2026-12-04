@@ -37,10 +37,33 @@ function createDoeBaseAllocationService({ repository, idFactory = randomUUID, cl
   async function load(facultyId, academicYear) {
     const source = await repository.getFacultyBaseAllocations(facultyId, academicYear);
     if (!source) throw doeError('FACULTY_NOT_FOUND', 'Faculty record was not found.', 404);
-    return { rows: Array.isArray(source.rows) ? source.rows : [], target: source.target || null };
+    return { rows: Array.isArray(source.rows) ? source.rows : [], target: source.target || null, fte: source.fte ?? null, displayName: source.displayName || '', confirmation: source.confirmation || null };
   }
 
-  function view({ facultyId, academicYear, rows, target, asOf, canEdit }) {
+  // AD-02: confirmation state for one Faculty member and year.
+  //   not_confirmed: nothing recorded yet; confirmed: copied from the previous
+  //   year and unchanged since; modified: confirmed, then edited; entered:
+  //   values recorded directly (no confirmation).
+  function confirmationState(rows, confirmation) {
+    const active = rows.filter(r => r.active !== false);
+    if (confirmation) return policy.versionToken(active) === confirmation.versionToken ? 'confirmed' : 'modified';
+    return active.length ? 'entered' : 'not_confirmed';
+  }
+  const legacyAdditiveCodes = rows => [...new Set(rows.filter(r => r.active !== false && r.legacyAdditive === true && policy.SUB_CODES.includes(r.categoryCode)).map(r => r.categoryCode))];
+  // Read-only suggestion from the previous academic year: each category's
+  // value on its last day (amendment dates and Office overrides are not
+  // carried), and whether it may be confirmed as is.
+  async function suggestion(facultyId, academicYear, fte) {
+    const sourceAcademicYear = policy.previousYear(academicYear);
+    const previous = await repository.getFacultyBaseAllocations(facultyId, sourceAcademicYear);
+    const prevRows = (previous?.rows || []).filter(r => r.active !== false);
+    const values = policy.yearEndValues(prevRows, sourceAcademicYear);
+    const summary = policy.summarize(values, fte, { legacyAdditive: legacyAdditiveCodes(prevRows) });
+    const reasons = Object.keys(values).length ? summary.flags : [{ code: 'NO_PREVIOUS_VALUES', category: null, message: `No base DOE is recorded for ${sourceAcademicYear}.` }];
+    return { sourceAcademicYear, valueDate: policy.yearBounds(sourceAcademicYear).end, values, totalDoe: summary.totalDoe, expectedDoe: summary.expectedDoe, eligible: reasons.length === 0, reasons };
+  }
+
+  function view({ facultyId, academicYear, rows, target, asOf, canEdit, fte = null, displayName = '', confirmation = null, suggested = null }) {
     const bounds = policy.yearBounds(academicYear);
     const active = rows.filter(row => row.active !== false);
     const today = new Date().toISOString().slice(0, 10);
@@ -50,11 +73,14 @@ function createDoeBaseAllocationService({ repository, idFactory = randomUUID, cl
       return { categoryCode: code, label, annual: policy.annualBase(entries, academicYear), asOfDoe: policy.valueOn(entries, date), entries: entries.map(row => ({ ...row })) };
     });
     const teachingAnnual = categories[0].annual;
+    const summary = policy.summarize(Object.fromEntries(categories.map(c => [c.categoryCode, c.annual])), fte, { legacyAdditive: legacyAdditiveCodes(active) });
+    const status = confirmationState(rows, confirmation);
     const overrideDoe = target?.overrideDoe ?? null;
     return {
       facultyId, academicYear, yearStart: bounds.start, yearEnd: bounds.end, totalDays: bounds.days, asOf: date,
-      versionToken: policy.versionToken(active), canEdit,
-      categories,
+      versionToken: policy.versionToken(active), canEdit, displayName, fte,
+      categories, summary, legacyAdditive: legacyAdditiveCodes(active),
+      confirmation: { status, ...(confirmation ? { confirmedBy: confirmation.confirmedBy, confirmedByName: confirmation.confirmedByName || '', confirmedAtUtc: confirmation.confirmedAtUtc, sourceAcademicYear: confirmation.sourceAcademicYear, reference: confirmation.reference } : {}), suggestion: suggested },
       teachingTarget: {
         annualBaseDoe: teachingAnnual.value, overrideDoe,
         overrideReason: target?.overrideReason || null,
@@ -74,17 +100,19 @@ function createDoeBaseAllocationService({ repository, idFactory = randomUUID, cl
   async function list({ actor = {}, facultyId, academicYear, asOf } = {}) {
     assertCanView(actor);
     const id = faculty(facultyId), y = year(academicYear);
-    const { rows, target } = await load(id, y);
-    return view({ facultyId: id, academicYear: y, rows, target, asOf: text(asOf), canEdit: isGeneralRole(text(actor.role)) });
+    const { rows, target, fte, displayName, confirmation } = await load(id, y);
+    const suggested = confirmationState(rows, confirmation) === 'not_confirmed' ? await suggestion(id, y, fte) : null;
+    return view({ facultyId: id, academicYear: y, rows, target, asOf: text(asOf), canEdit: isGeneralRole(text(actor.role)), fte, displayName, confirmation, suggested });
   }
 
-  async function commit({ actor, id, y, rows, target, nextRows, categoryCode, action, documentReference, extra = {} }) {
-    const before = rows.filter(r => r.active !== false && r.categoryCode === categoryCode);
-    const after = nextRows.filter(r => r.active !== false && r.categoryCode === categoryCode);
+  async function commit({ actor, id, y, rows, target, nextRows, categoryCode, action, documentReference, extra = {}, confirmation }) {
+    const inScope = r => r.active !== false && (categoryCode === 'all' || r.categoryCode === categoryCode);
+    const before = rows.filter(inScope);
+    const after = nextRows.filter(inScope);
     const changedAt = (() => { const now = clock(); return now instanceof Date ? now.toISOString() : String(now); })();
     let teachingTarget = null;
-    if (categoryCode === 'teaching') {
-      const annual = policy.annualBase(after, y);
+    if (categoryCode === 'teaching' || categoryCode === 'all') {
+      const annual = policy.annualBase(after.filter(r => r.categoryCode === 'teaching'), y);
       const overrideDoe = target?.overrideDoe ?? null;
       teachingTarget = { facultyId: id, academicYear: y, contractTeachingDoe: annual.value, effectiveTargetDoe: overrideDoe ?? annual.value, source: overrideDoe !== null ? 'approved_override' : (annual.complete ? 'base_allocation' : 'needs_review') };
     }
@@ -92,7 +120,7 @@ function createDoeBaseAllocationService({ repository, idFactory = randomUUID, cl
       auditEventId: idFactory(), academicYear: y, action, entityType: 'faculty_doe_base_allocation', entityId: `${id}--${y}--${categoryCode}`,
       facultyId: id, categoryCode, documentReference, actorUid: text(actor.uid), before, after, changedAt, ...extra
     };
-    await repository.saveFacultyBaseAllocations({ facultyId: id, academicYear: y, rows: nextRows, teachingTarget, auditRecord });
+    await repository.saveFacultyBaseAllocations({ facultyId: id, academicYear: y, rows: nextRows, teachingTarget, auditRecord, ...(confirmation !== undefined ? { confirmation } : {}) });
   }
 
   function checkVersion(rows, expectedVersion) {
@@ -142,7 +170,67 @@ function createDoeBaseAllocationService({ repository, idFactory = randomUUID, cl
     return list({ actor, facultyId: id, academicYear: y });
   }
 
-  return Object.freeze({ list, save, remove });
+  // AD-02: "Same as last year". Copies each category's value on the last day
+  // of the previous academic year into this year, for the whole year, and
+  // records who confirmed it, when, from which year and with which reference.
+  // Only for a year with nothing recorded yet; otherwise the values are edited.
+  // Office overrides are not carried. Confirmation is not publication.
+  async function confirm({ actor = {}, facultyId, academicYear, expectedVersion, reference } = {}) {
+    assertCanEdit(actor);
+    const id = faculty(facultyId), y = year(academicYear), ref = text(reference);
+    if (ref.length < 3 || ref.length > 512) throw doeError('BASE_DOE_INVALID', 'A reference is required to confirm base DOE.', 422);
+    const { rows, target, fte, confirmation } = await load(id, y);
+    checkVersion(rows, expectedVersion);
+    if (confirmationState(rows, confirmation) !== 'not_confirmed') throw doeError('BASE_DOE_ALREADY_RECORDED', 'Base DOE is already recorded for this year. Edit the values instead.', 409);
+    const suggested = await suggestion(id, y, fte);
+    if (!suggested.eligible) throw doeError('BASE_DOE_NOT_ELIGIBLE', suggested.reasons.map(r => r.message).join(' '), 422, suggested.reasons);
+    const bounds = policy.yearBounds(y), changedAt = (() => { const now = clock(); return now instanceof Date ? now.toISOString() : String(now); })();
+    const created = Object.entries(suggested.values).map(([categoryCode, allocationDoe]) => ({
+      allocationId: idFactory(), facultyId: id, academicYear: y, categoryCode, allocationDoe, effectiveFrom: bounds.start, effectiveTo: bounds.end,
+      documentReference: ref, attachmentUrl: null, notes: `Same as ${suggested.sourceAcademicYear} (value on ${suggested.valueDate})`,
+      sourceAcademicYear: suggested.sourceAcademicYear, active: true, createdAtUtc: changedAt, updatedAtUtc: changedAt, createdBy: text(actor.uid)
+    }));
+    const nextRows = [...rows.map(r => ({ ...r })), ...created];
+    const record = { confirmedBy: text(actor.uid), confirmedByName: text(actor.name), confirmedAtUtc: changedAt, sourceAcademicYear: suggested.sourceAcademicYear, reference: ref, versionToken: policy.versionToken(nextRows.filter(r => r.active !== false)) };
+    await commit({ actor, id, y, rows, target, nextRows, categoryCode: 'all', action: 'faculty_doe_base_confirmed', documentReference: ref, extra: { sourceAcademicYear: suggested.sourceAcademicYear }, confirmation: record });
+    return list({ actor, facultyId: id, academicYear: y });
+  }
+
+  // Bulk preview: every active Faculty member's state for this year, the
+  // previous-year values that would be confirmed, and why a record is
+  // excluded (already recorded, incomplete or invalid).
+  async function confirmationPreview({ actor = {}, academicYear } = {}) {
+    assertCanView(actor);
+    const y = year(academicYear);
+    if (!repository.listBaseAllocationFaculty) throw doeError('BASE_DOE_NOT_SUPPORTED', 'Bulk confirmation requires a supported backend.', 501);
+    const members = (await repository.listBaseAllocationFaculty()).filter(m => m.active !== false);
+    const out = [];
+    for (const member of members) {
+      const { rows, fte, displayName, confirmation } = await load(member.facultyId, y);
+      const status = confirmationState(rows, confirmation);
+      const suggested = await suggestion(member.facultyId, y, fte);
+      const reasons = status === 'not_confirmed' ? suggested.reasons : [{ code: 'ALREADY_RECORDED', category: null, message: status === 'confirmed' ? 'Already confirmed.' : status === 'modified' ? 'Confirmed, then edited.' : 'Values already recorded for this year.' }];
+      out.push({ facultyId: member.facultyId, displayName: displayName || member.displayName || '', fte, status, eligible: reasons.length === 0, reasons, values: suggested.values, totalDoe: suggested.totalDoe, expectedDoe: suggested.expectedDoe, versionToken: policy.versionToken(rows.filter(r => r.active !== false)) });
+    }
+    out.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    return { academicYear: y, sourceAcademicYear: policy.previousYear(y), canEdit: isGeneralRole(text(actor.role)), faculty: out };
+  }
+
+  // Bulk confirmation of the selected Faculty. Each record is checked again at
+  // the time of saving; any that is no longer eligible is skipped with a reason.
+  async function confirmMany({ actor = {}, academicYear, reference, faculty: selected = [] } = {}) {
+    assertCanEdit(actor);
+    const y = year(academicYear);
+    if (!Array.isArray(selected) || !selected.length || selected.length > 200) throw doeError('BASE_DOE_INVALID', 'Select between 1 and 200 Faculty to confirm.', 422);
+    const confirmed = [], skipped = [];
+    for (const item of selected) {
+      try { await confirm({ actor, facultyId: item?.facultyId, academicYear: y, expectedVersion: item?.expectedVersion, reference }); confirmed.push(text(item?.facultyId)); }
+      catch (error) { if (!error?.code || !Number.isInteger(error.status)) throw error; skipped.push({ facultyId: text(item?.facultyId), code: error.code, message: error.message }); }
+    }
+    return { academicYear: y, confirmed, skipped, preview: await confirmationPreview({ actor, academicYear: y }) };
+  }
+
+  return Object.freeze({ list, save, remove, confirm, confirmationPreview, confirmMany });
 }
 
 module.exports = { createDoeBaseAllocationService };

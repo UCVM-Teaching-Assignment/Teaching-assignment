@@ -135,6 +135,27 @@ function createDoeFunctions({ api } = {}) {
         else return { status: 404, jsonBody: { error: { code: 'NOT_FOUND', message: 'DOE assignment route not found.' } } };
         return { status: result.status, jsonBody: result.body };
       }
+      // AD-02: bulk preview / bulk confirmation and one Faculty member's confirmation.
+      const readJson = async () => { try { return typeof request.json === 'function' ? await request.json() : request.body; } catch (_) { return null; } };
+      const badJson = { status: 400, jsonBody: { error: { code: 'INVALID_JSON', message: 'Request JSON is invalid.' } } };
+      if (path === `${PREFIX}/base-allocations`) {
+        if (request.method !== 'GET') return { status: 405, headers: { Allow: 'GET' }, jsonBody: { error: { code: 'METHOD_NOT_ALLOWED', message: 'GET required.' } } };
+        const result = await api.baseConfirmationPreview(token, { academicYear: url.searchParams.get('academicYear') });
+        return { status: result.status, jsonBody: result.body };
+      }
+      if (path === `${PREFIX}/base-allocations/confirmations`) {
+        if (request.method !== 'POST') return { status: 405, headers: { Allow: 'POST' }, jsonBody: { error: { code: 'METHOD_NOT_ALLOWED', message: 'POST required.' } } };
+        const payload = await readJson(); if (payload === null || payload === undefined) return badJson;
+        const result = await api.confirmBaseAllocations(token, payload);
+        return { status: result.status, jsonBody: result.body };
+      }
+      const confirmMatch = /^\/api\/v1\/doe\/base-allocations\/([^/]+)\/confirm$/.exec(path);
+      if (confirmMatch) {
+        if (request.method !== 'POST') return { status: 405, headers: { Allow: 'POST' }, jsonBody: { error: { code: 'METHOD_NOT_ALLOWED', message: 'POST required.' } } };
+        const payload = await readJson(); if (payload === null || payload === undefined) return badJson;
+        const result = await api.confirmBaseAllocation(token, decodeURIComponent(confirmMatch[1]), payload);
+        return { status: result.status, jsonBody: result.body };
+      }
       const baseMatch = /^\/api\/v1\/doe\/base-allocations\/([^/]+)(?:\/([^/]+))?$/.exec(path);
       if (baseMatch) {
         const [, facultyId, allocationId] = baseMatch.map(v => v === undefined ? v : decodeURIComponent(v));

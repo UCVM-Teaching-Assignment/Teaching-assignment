@@ -316,6 +316,12 @@
     const g=authGeneration,request=dashboardLoad,academicYear=currentAcademicYear();
     if (aggregateCache.doeOverview) { renderDoeOverview(); return; }
     const body = $('doe-overview-body'); if (body) body.innerHTML = '<div class="empty">Loading DOE overview…</div>';
+    // AD-02: bulk "same as last year" base DOE confirmation for the selected year.
+    if (!selfMode && dashboardAdmin(currentUser)) {
+      let host = $('doe-base-confirm-host'); const cards = $('doe-overview-cards');
+      if (!host && cards) { host = document.createElement('div'); host.id = 'doe-base-confirm-host'; cards.before(host); }
+      facultyBaseDoe?.mountBulk(host);
+    }
     try { const rows=await UCVM_PAWS_DATA.dashboardDoeOverview({academicYear}); if(g!==authGeneration||request!==dashboardLoad)return; aggregateCache.doeOverview=rows; renderDoeOverview(); }
     catch (error) { if(g!==authGeneration||request!==dashboardLoad)return; if (body) body.innerHTML = `<div class="empty">${esc(detailFailureMessage(error))}</div>`; }
   }
