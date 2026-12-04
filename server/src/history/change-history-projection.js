@@ -87,6 +87,9 @@ function projectHistoryEvent(event,auth){
   if(type==='afc_form_uploaded'&&!auth.admin)return [];
   const owner=id(get(before,'facultyId')||get(after,'facultyId')||get(context,'facultyId')||get(parse(event.metadataJson),'facultyId'));
   if(!auth.admin&&(!auth.facultyId||owner!==id(auth.facultyId)))return [];domain='AFC';
+ }else if(event.source==='doe'&&event.entityType==='faculty_doe_base_allocation'){
+  // AD-01: base DOE is visible to administrators only (no Faculty self view).
+  if(!auth.admin)return [];domain='Lookup';
  }else if(event.source==='doe'&&PRIVATE_DOE_ENTITIES.has(event.entityType)){
   if(!auth.admin&&(!auth.facultyId||id(event.facultyId)!==id(auth.facultyId)))return [];domain='Lookup';
  }else if(event.source==='doe'&&event.entityType==='doe_policy_version'&&DOE_ACTIONS.has(type)){
@@ -143,6 +146,13 @@ function projectHistoryEvent(event,auth){
    const labels=['Undergraduate','VETM 506','Fourth-year preceptor','IM','Graduate primary','Graduate co-supervisor','Postdoc'];
    for(let i=0;i<labels.length;i++)add(labels[i],get(before,'counts')?.[i],get(after,'counts')?.[i]);
    add('Source supervision DOE',get(before,'sourceDoe'),get(after,'sourceDoe'));add('Source allocation status',get(before,'allocationStatus'),get(after,'allocationStatus'));
+  }else if(event.source==='doe'&&event.entityType==='faculty_doe_base_allocation'){
+   const every=get(after,'categoryCode')==='all';
+   const values=list=>Array.isArray(list)?list.map(v=>`${every?v.categoryCode+' ':''}${v.allocationDoe}% ${v.effectiveFrom} to ${v.effectiveTo} (${v.documentReference})`).join('; ')||'None':undefined;
+   add('Category',every?undefined:get(before,'categoryCode'),every?'All categories':get(after,'categoryCode'));
+   add('Confirmed from',undefined,get(after,'sourceAcademicYear'));
+   add('Base DOE values',values(get(before,'values')),values(get(after,'values')));
+   add('Document reference',undefined,get(after,'documentReference'));
   }else if(event.source==='doe'){
    for(const key of ['category','roleType','scopeText','courseCode','subjectKey','doeValue','resultDoe','targetDoe','contractTeachingDoe','overrideDoe','overrideReason','overrideNotes','notes','active','status','reason','revision'])add(key,get(before,key),get(after,key));
   }else

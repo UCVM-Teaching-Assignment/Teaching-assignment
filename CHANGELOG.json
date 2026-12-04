@@ -2,6 +2,29 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "date": "2026-12-04",
+      "pr": 129,
+      "title": "Fill synthetic Service and Research DOE and confirm base DOE for the next year (AD-02)",
+      "changes": [
+        "All 14 active demo Faculty now have approved fictional 2026-27 Research and Service base DOE, so Teaching + Research + Service equals FTE × 100. Teaching targets and the Office override are unchanged.",
+        "The eight other DOE categories (for example clinical teaching and scholarly activity) are shown as a breakdown of Teaching and are not added to the total. Values imported as additive keep their totals.",
+        "Base DOE shows the total against FTE × 100 and warns when a category is missing (never shown as zero), a total does not match, or the Teaching breakdown is larger than Teaching.",
+        "2027-28 starts Not Confirmed with last year's year-end values as a read-only suggestion. Developer and Owner / ADFA General can confirm one Faculty member or several at once after a preview; incomplete, invalid or already entered records are excluded, Office overrides are not carried, and every confirmation appears in Change History.",
+        "Testing site only: two 2027-28 warning examples (Research missing; total not equal to FTE × 100)."
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "pr": 128,
+      "title": "Edit each Faculty member's base DOE by category and year (AD-01)",
+      "changes": [
+        "Developer and Owner / ADFA General can record a Faculty member's base DOE for Teaching and the ten other DOE categories, with effective dates and a required document reference (a link is optional).",
+        "A contract change partway through the year keeps both values: for example 40% to December 31 and 30% from January 1. The annual base is weighted by calendar days (36.71% in that example) and an In effect on date shows the value for any day.",
+        "The annual Teaching base becomes the Teaching target unless a whole-year Office override is set. Categories without a value for every day show Missing or Incomplete, never zero.",
+        "Administrator / ADFA Regular can view base DOE in the Faculty profile but cannot edit it. Every change appears in the administrator Change History with the document reference."
+      ]
+    },
+    {
       "date": "2026-11-29",
       "pr": 126,
       "title": "Keep academic-year scheduling and publication consistent",

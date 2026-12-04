@@ -9,6 +9,7 @@ function compose({ store, r, verify, findUser, writeGates, pending }) {
     assignment: repo('./doe.js', 'createDoeAssignmentRepository', 'DOE'),
     worksheet: repo('./doe.js', 'createDoeWorksheetRepository', 'DOE'),
     targetOverride: repo('./doe.js', 'createDoeTargetOverrideRepository', 'DOE'),
+    baseAllocation: repo('./doe.js', 'createDoeBaseAllocationRepository', 'DOE'),
     policy: repo('./doe.js', 'createDoePolicyRepository', 'DOE'),
     manual: repo('./doe.js', 'createManualDoeRepository', 'DOE')
   };
@@ -24,6 +25,7 @@ function compose({ store, r, verify, findUser, writeGates, pending }) {
     assignmentService: require('../../server/src/doe/doe-assignment-service').createDoeAssignmentService({ repository: doe.assignment, calculationService }),
     manualAssignmentService: require('../../server/src/doe/manual-doe-service').createManualDoeService({ repository: doe.manual }),
     targetOverrideService: require('../../server/src/doe/doe-target-override-service').createDoeTargetOverrideService({ repository: doe.targetOverride }),
+    baseAllocationService: require('../../server/src/doe/doe-base-allocation-service').createDoeBaseAllocationService({ repository: doe.baseAllocation }),
     policyService, writeGates
   }) });
   const afcRequestApi = require('../../server/src/afc/afc-request-api').createAfcRequestApi({ ...auth, repository: repo('./afc.js', 'createAfcRequestRepository', 'AFC requests'), writeGates });
