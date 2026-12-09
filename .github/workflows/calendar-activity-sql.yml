@@ -1,7 +1,7 @@
 name: Calendar Activity SQL Acceptance
 on:
   pull_request:
-    paths: ['database/azure-sql/**','tools/*calendar*','tools/test-swap-approval-sql.ps1','server/test/swap-approval-sql-contract.test.js','tools/test-change-history-sql.ps1','tools/test-afc-form-sql.ps1','tools/test-ccc-replacement*.ps1','server/src/data/sql-ccc-replacement-repository.js','server/src/runtime/swa-ccc-replacement-functions.js','server/test/ccc-*','server/src/afc/afc-form*','server/test/afc-form*','server/src/data/sql-afc-form-repository.js','server/src/history/**','server/src/data/sql-change-history-repository.js','server/src/data/sql-doe-policy-repository.js','server/src/calendar/**','server/src/data/sql-calendar-activity-repository.js','server/src/data/sql-swap-repository.js','server/test/calendar-activity*','server/test/change-history*','server/test/fixtures/calendar-activity*','.github/workflows/calendar-activity-sql.yml']
+    paths: ['database/azure-sql/**','tools/*calendar*','tools/test-swap-approval-sql.ps1','tools/test-doe-base-allocation-sql.ps1','server/test/swap-approval-sql-contract.test.js','tools/test-change-history-sql.ps1','tools/test-afc-form-sql.ps1','tools/test-ccc-replacement*.ps1','server/src/data/sql-ccc-replacement-repository.js','server/src/runtime/swa-ccc-replacement-functions.js','server/test/ccc-*','server/src/afc/afc-form*','server/test/afc-form*','server/src/data/sql-afc-form-repository.js','server/src/history/**','server/src/data/sql-change-history-repository.js','server/src/data/sql-doe-policy-repository.js','server/src/calendar/**','server/src/data/sql-calendar-activity-repository.js','server/src/data/sql-swap-repository.js','server/test/calendar-activity*','server/test/change-history*','server/test/fixtures/calendar-activity*','.github/workflows/calendar-activity-sql.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -75,6 +75,13 @@ jobs:
       - name: Check uploaded AFC form authorization and rollback
         shell: pwsh
         run: ./tools/test-afc-form-sql.ps1 -ContainerName paws-calendar-sql-test
+      - name: Check base DOE write path, retries, corrections and rollback (060)
+        shell: pwsh
+        run: |
+          ./tools/test-doe-base-allocation-sql.ps1 -ContainerName paws-calendar-sql-test | Tee-Object -Variable output
+          foreach($marker in @('DOE_BASE_060_TOTALS_UNCHANGED','DOE_BASE_060_IMPORT_COMPATIBLE','DOE_BASE_060_ROLES_OK','DOE_BASE_060_AMENDMENT_OK','DOE_BASE_060_RETRY_IDEMPOTENT','DOE_BASE_060_GUARDS_OK','DOE_BASE_060_REVERSAL_OK','DOE_BASE_060_CORRECTION_OK','DOE_BASE_060_CONFIRMATION_OK','DOE_BASE_060_DISCREPANCY_REPORTED','DOE_BASE_060_AUDIT_AND_GRANTS_OK','DOE_BASE_060_ACCEPTANCE_OK','DOE_BASE_060_ROLLBACK_REFUSES_WITH_DATA','DOE_BASE_060_ROLLBACK_OK')){
+            if(($output -join "`n") -notmatch $marker){throw "DOE_BASE_060_RECEIPT_MISSING: $marker"}
+          }
       - name: Check whole-year CCC replacement and private recovery
         shell: pwsh
         run: ./tools/test-ccc-replacement-sql.ps1 -ContainerName paws-calendar-sql-test

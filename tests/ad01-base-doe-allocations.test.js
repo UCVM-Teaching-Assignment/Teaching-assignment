@@ -69,7 +69,8 @@ function setup() {
 }
 const base = f => '/api/v1/doe/base-allocations/' + f;
 const get = (call, uid, f) => call(uid, 'GET', base(f) + '?academicYear=2026-27');
-const save = (call, uid, f, version, change) => call(uid, 'POST', base(f), { academicYear: '2026-27', expectedVersion: version, change });
+// AD-03: changing a recorded value is a contract amendment with a reason and explicit confirmation.
+const save = (call, uid, f, version, change) => call(uid, 'POST', base(f), { academicYear: '2026-27', expectedVersion: version, mode: 'amend', reason: 'Synthetic test change', confirm: true, change });
 
 test('view and edit permissions by role', async () => {
   const { store, call } = setup();
@@ -120,13 +121,13 @@ test('explicit zero, removal (Incomplete -> Needs Review), stale page, audit and
   assert.equal(stale.body.error.code, 'BASE_DOE_CHANGED');
   view = zero.body.baseAllocations;
   const teaching = view.categories[0].entries[0];
-  const removed = await call('uid-adfa-general', 'DELETE', base(t.facultyId) + '/' + teaching.allocationId, { academicYear: '2026-27', expectedVersion: view.versionToken, documentReference: 'Contract withdrawn 2026-12-01' });
+  const removed = await call('uid-adfa-general', 'DELETE', base(t.facultyId) + '/' + teaching.allocationId, { academicYear: '2026-27', expectedVersion: view.versionToken, documentReference: 'Contract withdrawn 2026-12-01', reason: 'Contract withdrawn', confirm: true });
   assert.equal(removed.status, 200);
   const after = removed.body.baseAllocations;
   assert.equal(after.categories[0].annual.missing, true);
   assert.equal(after.teachingTarget.effectiveTargetDoe, null);
   assert.equal(after.teachingTarget.source, 'needs_review');
-  const noRef = await call('uid-adfa-general', 'DELETE', base(t.facultyId) + '/' + teaching.allocationId, { academicYear: '2026-27', expectedVersion: after.versionToken, documentReference: '' });
+  const noRef = await call('uid-adfa-general', 'DELETE', base(t.facultyId) + '/' + teaching.allocationId, { academicYear: '2026-27', expectedVersion: after.versionToken, documentReference: '', reason: 'No reference', confirm: true });
   assert.equal(noRef.status, 422);
   const history = (await call('uid-owner', 'GET', '/api/v1/change-history?scope=dashboard&academicYear=2026-27')).body;
   const entries = JSON.stringify(history.rows);

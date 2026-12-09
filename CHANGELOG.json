@@ -2,6 +2,19 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "date": "2026-12-09",
+      "pr": 130,
+      "title": "Change base DOE safely: amendments, corrections, reversals and the Azure SQL write path (AD-03)",
+      "changes": [
+        "Changing a recorded base DOE value is now a contract amendment (from an effective date, earlier values kept) or a data-entry correction (one wrong value replaced over its original dates). A new value can only fill dates with nothing recorded.",
+        "Every change shows a preview first: values before and after, the annual result per category and the effect on the annual Teaching target. Nothing is saved until it is confirmed. Amendments, corrections, removals and reversals also need a reason and a document reference.",
+        "Edit Faculty lists every base DOE change for the year with who, when, reason and document. Developer and Owner / ADFA General can reverse a change; the original and the reversal both stay in the history, and a change cannot be reversed while a later change to the same category still stands. Administrator / ADFA Regular can view the values and history but not change them.",
+        "Saving the same change twice (for example after a lost connection) records it once, and a page that is out of date is refused instead of overwriting someone else's change.",
+        "Azure SQL: migration 060 adds the base DOE write path (one transaction per change, with role checks, receipts, audit and rollback on any error). Existing imported values are marked as additive over their own academic year and keep their totals; differences with the Teaching target are reported, never repaired. Not applied to Beta or production by this change.",
+        "Published DOE and Teaching Assignments are not changed by base DOE."
+      ]
+    },
+    {
       "date": "2026-12-04",
       "pr": 129,
       "title": "Fill synthetic Service and Research DOE and confirm base DOE for the next year (AD-02)",

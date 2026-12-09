@@ -143,10 +143,29 @@ function createDoeFunctions({ api } = {}) {
         const result = await api.baseConfirmationPreview(token, { academicYear: url.searchParams.get('academicYear') });
         return { status: result.status, jsonBody: result.body };
       }
+      if (path === `${PREFIX}/base-allocations/discrepancies`) {
+        if (request.method !== 'GET') return { status: 405, headers: { Allow: 'GET' }, jsonBody: { error: { code: 'METHOD_NOT_ALLOWED', message: 'GET required.' } } };
+        const result = await api.baseAllocationDiscrepancies(token, { academicYear: url.searchParams.get('academicYear') });
+        return { status: result.status, jsonBody: result.body };
+      }
       if (path === `${PREFIX}/base-allocations/confirmations`) {
         if (request.method !== 'POST') return { status: 405, headers: { Allow: 'POST' }, jsonBody: { error: { code: 'METHOD_NOT_ALLOWED', message: 'POST required.' } } };
         const payload = await readJson(); if (payload === null || payload === undefined) return badJson;
         const result = await api.confirmBaseAllocations(token, payload);
+        return { status: result.status, jsonBody: result.body };
+      }
+      // AD-03: reverse one saved change; list the saved changes.
+      const reverseMatch = /^\/api\/v1\/doe\/base-allocations\/([^/]+)\/reverse$/.exec(path);
+      if (reverseMatch) {
+        if (request.method !== 'POST') return { status: 405, headers: { Allow: 'POST' }, jsonBody: { error: { code: 'METHOD_NOT_ALLOWED', message: 'POST required.' } } };
+        const payload = await readJson(); if (payload === null || payload === undefined) return badJson;
+        const result = await api.reverseBaseAllocation(token, decodeURIComponent(reverseMatch[1]), payload);
+        return { status: result.status, jsonBody: result.body };
+      }
+      const historyMatch = /^\/api\/v1\/doe\/base-allocations\/([^/]+)\/history$/.exec(path);
+      if (historyMatch) {
+        if (request.method !== 'GET') return { status: 405, headers: { Allow: 'GET' }, jsonBody: { error: { code: 'METHOD_NOT_ALLOWED', message: 'GET required.' } } };
+        const result = await api.baseAllocationHistory(token, decodeURIComponent(historyMatch[1]), { academicYear: url.searchParams.get('academicYear') });
         return { status: result.status, jsonBody: result.body };
       }
       const confirmMatch = /^\/api\/v1\/doe\/base-allocations\/([^/]+)\/confirm$/.exec(path);

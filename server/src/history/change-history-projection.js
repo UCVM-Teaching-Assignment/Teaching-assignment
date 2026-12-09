@@ -147,12 +147,16 @@ function projectHistoryEvent(event,auth){
    for(let i=0;i<labels.length;i++)add(labels[i],get(before,'counts')?.[i],get(after,'counts')?.[i]);
    add('Source supervision DOE',get(before,'sourceDoe'),get(after,'sourceDoe'));add('Source allocation status',get(before,'allocationStatus'),get(after,'allocationStatus'));
   }else if(event.source==='doe'&&event.entityType==='faculty_doe_base_allocation'){
-   const every=get(after,'categoryCode')==='all';
-   const values=list=>Array.isArray(list)?list.map(v=>`${every?v.categoryCode+' ':''}${v.allocationDoe}% ${v.effectiveFrom} to ${v.effectiveTo} (${v.documentReference})`).join('; ')||'None':undefined;
-   add('Category',every?undefined:get(before,'categoryCode'),every?'All categories':get(after,'categoryCode'));
+   // AD-03: SQL receipts carry a categories list; the Testing site one categoryCode.
+   const cats=get(after,'categories'),code=get(after,'categoryCode')??(Array.isArray(cats)?(cats.length===1?cats[0]:'all'):undefined);
+   const every=code==='all'||(Array.isArray(cats)&&cats.includes('all'));
+   const values=list=>Array.isArray(list)?list.map(v=>`${every?v.categoryCode+' ':''}${v.allocationDoe}% ${v.effectiveFrom} to ${v.effectiveTo} (${v.documentReference||v.sourceReference||'no reference'})`).join('; ')||'None':undefined;
+   add('Category',every?undefined:code,every?'All categories':code);
    add('Confirmed from',undefined,get(after,'sourceAcademicYear'));
    add('Base DOE values',values(get(before,'values')),values(get(after,'values')));
+   add('Reason',undefined,get(after,'reason'));
    add('Document reference',undefined,get(after,'documentReference'));
+   add('Reverses change',undefined,get(after,'reversesReceiptId'));
   }else if(event.source==='doe'){
    for(const key of ['category','roleType','scopeText','courseCode','subjectKey','doeValue','resultDoe','targetDoe','contractTeachingDoe','overrideDoe','overrideReason','overrideNotes','notes','active','status','reason','revision'])add(key,get(before,key),get(after,key));
   }else
