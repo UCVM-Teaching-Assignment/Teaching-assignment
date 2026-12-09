@@ -568,6 +568,58 @@
         const body=await request('/api/v1/doe/assignments/'+encodeURIComponent(id),{method:'DELETE',body:{academicYear,facultyId,expectedRevision,reason:String(reason||'')}});
         return body.assignment&&typeof body.assignment==='object'&&!Array.isArray(body.assignment)?body.assignment:{};
       },
+      // AD-01: dated base DOE allocations (Teaching + ten non-Teaching categories).
+      async doeBaseAllocations(facultyId,{academicYear,asOf}={}){
+        const id=String(facultyId??'').trim();if(!id)throw new Error('facultyId is required.');
+        const query=new URLSearchParams({academicYear:String(academicYear||'')});if(asOf)query.set('asOf',String(asOf));
+        const body=await request('/api/v1/doe/base-allocations/'+encodeURIComponent(id)+'?'+query.toString());
+        return body.baseAllocations&&typeof body.baseAllocations==='object'?body.baseAllocations:{};
+      },
+      // AD-03: mode save | amend | correct; preview:true returns before/after without writing.
+      // The caller keeps one requestId per change so a retry is saved once.
+      async saveDoeBaseAllocation(facultyId,{academicYear,expectedVersion,change,mode,reason,confirm,requestId,preview,allocationId}={}){
+        const id=String(facultyId??'').trim();if(!id)throw new Error('facultyId is required.');
+        const payload={academicYear,expectedVersion,change:pickFields(change||{},['categoryCode','allocationDoe','effectiveFrom','effectiveTo','documentReference','attachmentUrl','notes'])};
+        if(mode)payload.mode=mode;if(reason!==undefined)payload.reason=reason;if(confirm===true)payload.confirm=true;if(requestId)payload.requestId=requestId;if(preview===true)payload.preview=true;if(allocationId)payload.allocationId=allocationId;
+        const body=await request('/api/v1/doe/base-allocations/'+encodeURIComponent(id),{method:'POST',body:payload});
+        if(preview===true)return body.preview&&typeof body.preview==='object'?body.preview:{};
+        return body.baseAllocations&&typeof body.baseAllocations==='object'?body.baseAllocations:{};
+      },
+      async reverseDoeBaseAllocation(facultyId,{academicYear,expectedVersion,receiptId,reason,documentReference,confirm,requestId,preview}={}){
+        const id=String(facultyId??'').trim();if(!id)throw new Error('facultyId is required.');
+        const payload={academicYear,expectedVersion,receiptId};
+        if(reason!==undefined)payload.reason=reason;if(documentReference!==undefined)payload.documentReference=documentReference;if(confirm===true)payload.confirm=true;if(requestId)payload.requestId=requestId;if(preview===true)payload.preview=true;
+        const body=await request('/api/v1/doe/base-allocations/'+encodeURIComponent(id)+'/reverse',{method:'POST',body:payload});
+        if(preview===true)return body.preview&&typeof body.preview==='object'?body.preview:{};
+        return body.baseAllocations&&typeof body.baseAllocations==='object'?body.baseAllocations:{};
+      },
+      async doeBaseAllocationHistory(facultyId,{academicYear}={}){
+        const id=String(facultyId??'').trim();if(!id)throw new Error('facultyId is required.');
+        const body=await request('/api/v1/doe/base-allocations/'+encodeURIComponent(id)+'/history?'+new URLSearchParams({academicYear:String(academicYear||'')}).toString());
+        return body.baseAllocationHistory&&typeof body.baseAllocationHistory==='object'?body.baseAllocationHistory:{changes:[]};
+      },
+      // AD-02: "same as last year" confirmation.
+      async confirmDoeBaseAllocation(facultyId,{academicYear,expectedVersion,reference}={}){
+        const id=String(facultyId??'').trim();if(!id)throw new Error('facultyId is required.');
+        const body=await request('/api/v1/doe/base-allocations/'+encodeURIComponent(id)+'/confirm',{method:'POST',body:{academicYear,expectedVersion,reference}});
+        return body.baseAllocations&&typeof body.baseAllocations==='object'?body.baseAllocations:{};
+      },
+      async doeBaseConfirmationPreview({academicYear}={}){
+        const body=await request('/api/v1/doe/base-allocations?'+new URLSearchParams({academicYear:String(academicYear||'')}).toString());
+        return body.confirmationPreview&&typeof body.confirmationPreview==='object'?body.confirmationPreview:{faculty:[]};
+      },
+      async confirmDoeBaseAllocations({academicYear,reference,faculty=[]}={}){
+        const body=await request('/api/v1/doe/base-allocations/confirmations',{method:'POST',body:{academicYear,reference,faculty:(Array.isArray(faculty)?faculty:[]).map(f=>({facultyId:String(f.facultyId||''),expectedVersion:String(f.expectedVersion||'')}))}});
+        return body.confirmations&&typeof body.confirmations==='object'?body.confirmations:{confirmed:[],skipped:[]};
+      },
+      async removeDoeBaseAllocation(facultyId,allocationId,{academicYear,expectedVersion,documentReference,reason,confirm,requestId,preview}={}){
+        const id=String(facultyId??'').trim(),row=String(allocationId??'').trim();if(!id||!row)throw new Error('facultyId and allocationId are required.');
+        const payload={academicYear,expectedVersion,documentReference};
+        if(reason!==undefined)payload.reason=reason;if(confirm===true)payload.confirm=true;if(requestId)payload.requestId=requestId;if(preview===true)payload.preview=true;
+        const body=await request('/api/v1/doe/base-allocations/'+encodeURIComponent(id)+'/'+encodeURIComponent(row),{method:'DELETE',body:payload});
+        if(preview===true)return body.preview&&typeof body.preview==='object'?body.preview:{};
+        return body.baseAllocations&&typeof body.baseAllocations==='object'?body.baseAllocations:{};
+      },
       async saveDoeTargetOverride(facultyId,{academicYear,override=null}={}){
         const id=String(facultyId??'').trim();if(!id)throw new Error('facultyId is required.');
         const body=await request('/api/v1/doe/targets/'+encodeURIComponent(id),{method:'PUT',body:{academicYear,override}});

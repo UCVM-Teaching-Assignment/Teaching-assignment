@@ -4,6 +4,7 @@
 // Beta server uses (server/src/domain/doe-calculator.js).
 const { resolveTeachingDoe, resolveRoleDoe, calculateSupervisionDoe } = require('../../../server/src/domain/doe-calculator.js');
 const { uuidFor, mulberry32 } = require('../ids.js');
+const { baseDoeSeedRows } = require('../base-doe-seed.js');
 const { clone, sqlError, teachingRows } = require('./core.js');
 
 const RESERVE = { splitThreshold: 20, splitRatio: 0.5, highTeachingTraineeCeiling: 15, teachingFocusedTraineeCeiling: 20, rollingAverageYears: 3 };
@@ -218,6 +219,105 @@ function createDoeTargetOverrideRepository(store) {
   };
 }
 
+// AD-01: dated base DOE allocations (Teaching + the ten DoeFacultyAllocation
+// categories). Seeded from each existing Teaching target as one full-year
+// Teaching value; other categories start Missing (synthetic values are AD-02).
+function createDoeBaseAllocationRepository(store) {
+  const all = () => store.bag('doeBaseAllocations', () => {
+    const teaching = store.tables.targets.filter(row => row.active !== false && row.contractTeachingDoe !== null && row.contractTeachingDoe !== undefined).map(row => {
+      const start = Number(String(row.academicYear).slice(0, 4));
+      return { allocationId: uuidFor(`base-doe:${row.facultyId}:${row.academicYear}:teaching`), facultyId: row.facultyId, academicYear: row.academicYear, categoryCode: 'teaching', allocationDoe: row.contractTeachingDoe, effectiveFrom: `${start}-05-01`, effectiveTo: `${start + 1}-04-30`, documentReference: row.source || 'Faculty Master List (synthetic)', attachmentUrl: null, notes: null, active: true, createdAtUtc: '2026-07-01T00:00:00.000Z', updatedAtUtc: '2026-07-01T00:00:00.000Z', createdBy: 'seed' };
+    });
+    // AD-02: approved synthetic Research / Service (2026-27) and the two
+    // Testing-only 2027-28 warning examples, with their Teaching targets.
+    const seed = baseDoeSeedRows({ faculty: store.tables.faculty, uuidFor });
+    for (const target of seed.targets) if (!store.tables.targets.some(t => t.facultyId === target.facultyId && t.academicYear === target.academicYear)) store.tables.targets.push(target);
+    return [...teaching, ...seed.rows];
+  });
+  const confirmations = () => store.bag('doeBaseConfirmations', () => ({}));
+  // AD-03: receipts and a revision per Faculty member and year, as in SQL 060.
+  const receipts = () => store.bag('doeBaseReceipts', () => []);
+  const revisions = () => store.bag('doeBaseRevisions', () => ({}));
+  const refuse = (code, message, status) => Object.assign(new Error(message), { code, status });
+  const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+  return {
+    async getFacultyBaseAllocations(facultyId, academicYear) {
+      if (!store.tables.faculty.some(row => row.facultyId === facultyId)) return null;
+      const target = store.tables.targets.find(row => row.facultyId === facultyId && row.academicYear === academicYear && row.active !== false);
+      const member = store.tables.faculty.find(row => row.facultyId === facultyId);
+      const confirmation = confirmations()[`${facultyId}|${academicYear}`];
+      return { rows: all().filter(row => row.facultyId === facultyId && row.academicYear === academicYear).map(clone), target: target ? clone(target) : null, fte: member.fte ?? null, displayName: member.displayName || '', confirmation: confirmation ? clone(confirmation) : null, revision: revisions()[`${facultyId}|${academicYear}`] || 0 };
+    },
+    async listBaseAllocationFaculty() {
+      return store.tables.faculty.map(row => ({ facultyId: row.facultyId, displayName: row.displayName, active: row.active !== false }));
+    },
+    async listBaseAllocationReceipts(facultyId, academicYear) {
+      return receipts().filter(r => r.facultyId === facultyId && r.academicYear === academicYear).map(clone);
+    },
+    // Same report as paws_api.ListFacultyBaseAllocationDiscrepancies.
+    async listDiscrepancies(academicYear) {
+      const out = [], start = Number(String(academicYear).slice(0, 4)), days = (Date.UTC(start + 1, 3, 30) - Date.UTC(start, 4, 1)) / 86400000 + 1;
+      const rows = all().filter(r => r.academicYear === academicYear && r.active !== false);
+      for (const facultyId of [...new Set(rows.map(r => r.facultyId))]) {
+        const mine = rows.filter(r => r.facultyId === facultyId), teaching = mine.filter(r => r.categoryCode === 'teaching');
+        const target = store.tables.targets.find(t => t.facultyId === facultyId && t.academicYear === academicYear && t.active !== false);
+        if (teaching.length) {
+          let covered = 0, weighted = 0;
+          for (const r of teaching) { const d = (Date.parse(r.effectiveTo) - Date.parse(r.effectiveFrom)) / 86400000 + 1; covered += d; weighted += d * Number(r.allocationDoe); }
+          const baseDoe = covered === days ? Math.round(weighted / days * 1e4) / 1e4 : null, contract = target?.contractTeachingDoe ?? null;
+          if (baseDoe !== contract && !(baseDoe !== null && contract !== null && Math.abs(baseDoe - Math.round(contract * 1e4) / 1e4) <= 0.0001)) out.push({ facultyId, kind: 'teaching_target_mismatch', categoryCode: 'teaching', baseDoe, contractTeachingDoe: contract });
+        }
+        for (const a of mine) for (const b of mine) if (a.allocationId < b.allocationId && a.categoryCode === b.categoryCode && a.effectiveFrom <= b.effectiveTo && b.effectiveFrom <= a.effectiveTo) out.push({ facultyId, kind: 'overlap', categoryCode: a.categoryCode, baseDoe: null, contractTeachingDoe: null });
+      }
+      return out;
+    },
+    // One transaction: retry check, revision, reversal rules, one value per
+    // day per category, rows, Teaching target, confirmation, receipt, audit.
+    async applyBaseAllocationChange(input) {
+      const { facultyId, academicYear, receiptId } = input, key = `${facultyId}|${academicYear}`;
+      const prior = receipts().find(r => same(r.receiptId, receiptId));
+      if (prior) {
+        if (prior.requestSha256 !== input.requestSha256 || prior.facultyId !== facultyId || prior.academicYear !== academicYear || prior.actorUid !== input.actorUid) throw refuse('BASE_DOE_RECEIPT_CONFLICT', 'This request was already used for a different change.', 409);
+        return { receiptId: prior.receiptId, revision: prior.afterRevision, idempotentReplay: true };
+      }
+      const revision = revisions()[key] || 0;
+      if (revision !== Number(input.expectedRevision)) throw refuse('BASE_DOE_CHANGED', 'Base DOE changed since this page loaded. Reload and try again.', 409);
+      let original = null;
+      if (input.reversesReceiptId || input.action === 'reverse') {
+        original = receipts().find(r => same(r.receiptId, input.reversesReceiptId) && r.facultyId === facultyId && r.academicYear === academicYear);
+        if (!original || input.action !== 'reverse' || original.reversedByReceiptId) throw refuse('BASE_DOE_REVERSAL_INVALID', 'That change cannot be reversed.', 409);
+        const cats = original.categories;
+        if (receipts().some(r => r.facultyId === facultyId && r.academicYear === academicYear && r.afterRevision > original.afterRevision && !r.reversedByReceiptId && r.categories.some(c => c === 'all' || cats.includes('all') || cats.includes(c))))
+          throw refuse('BASE_DOE_REVERSAL_BLOCKED', 'A later change to the same category still stands.', 409);
+      }
+      const nextRows = input.nextRows.filter(r => !(r.synthetic && r.active === false)).map(r => { const row = clone(r); delete row.synthetic; return row; });
+      const active = nextRows.filter(r => r.active !== false);
+      for (const a of active) for (const b of active) if (a !== b && a.categoryCode === b.categoryCode && a.effectiveFrom <= b.effectiveTo && b.effectiveFrom <= a.effectiveTo) throw refuse('BASE_DOE_OVERLAP', 'Two values cover the same day.', 409);
+      const inserted = new Set(input.operations.filter(o => o.op === 'insert').map(o => o.allocationId));
+      for (const row of nextRows) if (inserted.has(row.allocationId)) Object.assign(row, { receiptId, legacyAdditive: false });
+      const list = all();
+      for (let i = list.length - 1; i >= 0; i--) if (list[i].facultyId === facultyId && list[i].academicYear === academicYear) list.splice(i, 1);
+      list.push(...nextRows.map(r => ({ ...r, facultyId, academicYear })));
+      if (input.teachingTarget) {
+        let row = store.tables.targets.find(r => r.facultyId === facultyId && r.academicYear === academicYear);
+        if (!row) { row = { doeFacultyTargetId: uuidFor(`target:${facultyId}:${academicYear}`), facultyId, academicYear, active: true, overrideDoe: null, overrideReason: null, overrideNotes: null, policyVersionId: null }; store.tables.targets.push(row); }
+        Object.assign(row, { contractTeachingDoe: input.teachingTarget.contractTeachingDoe, effectiveTargetDoe: input.teachingTarget.effectiveTargetDoe, source: input.teachingTarget.source, updatedBy: input.actorUid, updatedAt: input.changedAt });
+      }
+      if (input.confirmation) confirmations()[key] = clone(input.confirmation);
+      revisions()[key] = revision + 1;
+      receipts().push({ receiptId, requestSha256: input.requestSha256, facultyId, academicYear, action: input.action, actorUid: input.actorUid, actorName: input.actorName || '', reason: input.reason, documentReference: input.documentReference,
+        categories: clone(input.categories), before: clone(input.before), after: clone(input.after), beforeRevision: revision, afterRevision: revision + 1, reversesReceiptId: input.reversesReceiptId || null, reversedByReceiptId: null, createdAtUtc: input.changedAt });
+      if (original) original.reversedByReceiptId = receiptId;
+      const categoryCode = input.categories.length === 1 ? input.categories[0] : 'all';
+      store.audit({ domain: 'doe', changeType: `faculty_doe_base_${input.action}`, facultyId, actorFirebaseUid: input.actorUid,
+        before: { categoryCode, academicYear, values: input.before },
+        after: { categoryCode, academicYear, values: input.after, documentReference: input.documentReference, reason: input.reason, receiptId, ...(input.reversesReceiptId ? { reversesReceiptId: input.reversesReceiptId } : {}), ...(input.confirmation ? { sourceAcademicYear: input.confirmation.sourceAcademicYear } : {}) } });
+      store.commit();
+      return { receiptId, revision: revision + 1, idempotentReplay: false };
+    }
+  };
+}
+
 function createManualDoeRepository(store) {
   const list = () => store.bag('manualDoe', () => []);
   return {
@@ -242,4 +342,4 @@ function createManualDoeRepository(store) {
   };
 }
 
-module.exports = { createDoeEngineRepository, createDoePolicyRepository, createDoeWorksheetRepository, createDoeAssignmentRepository, createDoeTargetOverrideRepository, createManualDoeRepository, traineeRows, supervisionDoe, SUPERVISION_KEYS };
+module.exports = { createDoeEngineRepository, createDoePolicyRepository, createDoeWorksheetRepository, createDoeAssignmentRepository, createDoeTargetOverrideRepository, createDoeBaseAllocationRepository, createManualDoeRepository, traineeRows, supervisionDoe, SUPERVISION_KEYS };

@@ -46,6 +46,8 @@ const { createDoeSessionService } = require('../doe/doe-session-service');
 const { createWorksheetService } = require('../doe/doe-worksheet-service');
 const { createDoeAssignmentService } = require('../doe/doe-assignment-service');
 const { createDoeTargetOverrideService } = require('../doe/doe-target-override-service');
+const { createDoeBaseAllocationService } = require('../doe/doe-base-allocation-service');
+const { createSqlDoeBaseAllocationRepository } = require('../data/sql-doe-base-allocation-repository');
 const { createDoePolicyService } = require('../doe/doe-policy-service');
 const { createDoeWorkflowPreviewService } = require('../doe/doe-workflow-preview-service');
 const { createDoeApi } = require('../doe/doe-api');
@@ -211,6 +213,8 @@ function createSwaSqlRuntime({ env = process.env, admin = require('firebase-admi
     assignmentService: createDoeAssignmentService({ repository: doeAssignmentRepository, calculationService: doeCalculationService }),
     manualAssignmentService: createManualDoeService({ repository: createSqlManualDoeRepository(db) }),
     targetOverrideService: createDoeTargetOverrideService({ repository: doeTargetOverrideRepository }),
+    // AD-03: base DOE through the 060 procedures (writes also need PAWS_DOE_ADMIN_WRITE_ENABLED).
+    baseAllocationService: createDoeBaseAllocationService({ repository: createSqlDoeBaseAllocationRepository(db) }),
     policyService: doePolicyService,
     writeGates
   }) });
