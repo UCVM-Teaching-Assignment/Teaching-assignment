@@ -114,7 +114,8 @@ CREATE TABLE paws.DoeBaseAllocationReceipt (
   CONSTRAINT CK_DoeBaseAllocationReceipt_Json CHECK (ISJSON(CategoriesJson)=1 AND ISJSON(BeforeJson)=1 AND ISJSON(AfterJson)=1),
   CONSTRAINT CK_DoeBaseAllocationReceipt_Sha CHECK (RequestSha256 NOT LIKE '%[^0-9a-f]%' AND LEN(RequestSha256)=64),
   CONSTRAINT CK_DoeBaseAllocationReceipt_Revisions CHECK (AfterRevision = BeforeRevision + 1),
-  CONSTRAINT CK_DoeBaseAllocationReceipt_ReverseReason CHECK (Action NOT IN (N'correct',N'amend',N'reverse') OR (LEN(LTRIM(RTRIM(Reason)))>0 AND LEN(LTRIM(RTRIM(DocumentReference)))>0))
+  -- ISNULL: a NULL reason must fail the check, not pass it as unknown.
+  CONSTRAINT CK_DoeBaseAllocationReceipt_ReverseReason CHECK (Action NOT IN (N'correct',N'amend',N'reverse',N'remove') OR (ISNULL(LEN(LTRIM(RTRIM(Reason))),0)>0 AND ISNULL(LEN(LTRIM(RTRIM(DocumentReference))),0)>0))
 );
 CREATE INDEX IX_DoeBaseAllocationReceipt_FacultyYear ON paws.DoeBaseAllocationReceipt(FacultyId, AcademicYear, CreatedAtUtc DESC);
 GO
@@ -194,6 +195,7 @@ BEGIN
      OR @Action NOT IN (N'save',N'remove',N'confirm',N'correct',N'amend',N'reverse')
      OR @AcademicYear NOT LIKE '[1-9][0-9][0-9][0-9]-[0-9][0-9]'
      OR TRY_CONVERT(int,RIGHT(@AcademicYear,2))<>(TRY_CONVERT(int,LEFT(@AcademicYear,4))+1)%100
+     OR (@Action IN (N'correct',N'amend',N'reverse',N'remove') AND (ISNULL(LEN(LTRIM(RTRIM(@Reason))),0)=0 OR ISNULL(LEN(LTRIM(RTRIM(@DocumentReference))),0)=0))
     THROW 53060,'BASE_DOE_INVALID',1;
   DECLARE @YearStart date=DATEFROMPARTS(CONVERT(int,LEFT(@AcademicYear,4)),5,1), @YearEnd date=DATEFROMPARTS(CONVERT(int,LEFT(@AcademicYear,4))+1,4,30);
   DECLARE @ActorName nvarchar(260)=(SELECT DisplayName FROM paws.UserProfile WHERE FirebaseUid=@ActorFirebaseUid);

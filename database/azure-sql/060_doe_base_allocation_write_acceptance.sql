@@ -19,7 +19,9 @@ DECLARE @R2 uniqueidentifier='0a060000-0000-4000-8000-000000000102', @R3 uniquei
 DECLARE @T1 uniqueidentifier='0a060000-0000-4000-8000-000000000201', @T2 uniqueidentifier='0a060000-0000-4000-8000-000000000202',
         @S1 uniqueidentifier='0a060000-0000-4000-8000-000000000203', @S2 uniqueidentifier='0a060000-0000-4000-8000-000000000204',
         @C1 uniqueidentifier='0a060000-0000-4000-8000-000000000205', @T3 uniqueidentifier='0a060000-0000-4000-8000-000000000206';
-DECLARE @Err int, @Json nvarchar(max), @Ops nvarchar(max), @Rows int, @Rev bigint, @Out TABLE(j nvarchar(max));
+DECLARE @Err int, @Json nvarchar(max), @Ops nvarchar(max), @Rows int, @Rev bigint;
+-- A table variable must be declared on its own.
+DECLARE @Out TABLE(j nvarchar(max));
 DECLARE @PublicationBefore int=(SELECT COUNT(*) FROM paws.DoePolicyPublication), @CalcBefore int=(SELECT COUNT(*) FROM paws.DoeCalculationRecord);
 DECLARE @ShaA char(64)=REPLICATE('a',64), @ShaB char(64)=REPLICATE('b',64);
 
@@ -88,7 +90,7 @@ IF @Err<>53064 OR EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation WHERE DoeFacult
 -- 9. Corrections, amendments and reversals need a reason and a document reference.
 BEGIN TRY EXEC paws_api.ApplyFacultyBaseAllocationChange @ActorFirebaseUid=N'ad03-owner',@ReceiptId=@R7,@RequestSha256=@ShaB,@FacultyId=@A,@AcademicYear=N'2026-27',@ExpectedRevision=1,@Action=N'correct',
   @OperationsJson=N'[{"op":"trim","allocationId":"0a060000-0000-4000-8000-000000000202","effectiveFrom":"2027-02-01","effectiveTo":"2027-04-30"}]',@CategoriesJson=N'["teaching"]',@BeforeJson=N'[]',@AfterJson=N'[]'; SET @Err=0; END TRY BEGIN CATCH SET @Err=ERROR_NUMBER(); END CATCH;
-IF @Err=0 OR EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation WHERE DoeFacultyAllocationId=@T2 AND EffectiveFrom<>'2027-01-01') THROW 53068,'A correction without a reason was saved.',1;
+IF @Err<>53060 OR EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation WHERE DoeFacultyAllocationId=@T2 AND EffectiveFrom<>'2027-01-01') THROW 53068,'A correction without a reason was saved.',1;
 PRINT 'DOE_BASE_060_GUARDS_OK';
 
 -- 10. Reverse the amendment: the earlier state returns; the original and the reversal stay in history.
