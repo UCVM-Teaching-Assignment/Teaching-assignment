@@ -251,12 +251,12 @@ BEGIN
       THROW 53060,'BASE_DOE_INVALID_OPERATION',1;
     -- Only confirmation may carry additive counting, from an unchanged prior year-end source.
     DECLARE @PriorYearEnd date=DATEADD(day,-1,@YearStart);
-    DECLARE @PriorYear nvarchar(32)=CONCAT(YEAR(@PriorYearEnd)-1,N'-',RIGHT(CONVERT(nvarchar(4),YEAR(@PriorYearEnd)),2));
+    DECLARE @CarrySourceYear nvarchar(32)=CONCAT(YEAR(@PriorYearEnd)-1,N'-',RIGHT(CONVERT(nvarchar(4),YEAR(@PriorYearEnd)),2));
     IF EXISTS(SELECT 1 FROM @Ops o WHERE o.LegacyAdditive=1 AND
       (@Action<>N'confirm' OR o.Op<>N'insert' OR o.CategoryCode IN (N'teaching',N'research',N'service_admin')
-       OR ISNULL(o.SourceAcademicYear,N'')<>@PriorYear OR o.EffectiveFrom<>@YearStart OR o.EffectiveTo<>@YearEnd
+       OR ISNULL(o.SourceAcademicYear,N'')<>@CarrySourceYear OR o.EffectiveFrom<>@YearStart OR o.EffectiveTo<>@YearEnd
        OR NOT EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation s WITH (UPDLOCK,HOLDLOCK)
-          WHERE s.FacultyId=@FacultyId AND s.AcademicYear=@PriorYear AND s.CategoryCode=o.CategoryCode
+          WHERE s.FacultyId=@FacultyId AND s.AcademicYear=@CarrySourceYear AND s.CategoryCode=o.CategoryCode
             AND s.Active=1 AND s.LegacyAdditive=1 AND s.AllocationDoe=o.AllocationDoe
             AND s.EffectiveFrom<=@PriorYearEnd AND s.EffectiveTo>=@PriorYearEnd)))
       THROW 53060,'BASE_DOE_INVALID_OPERATION',1;

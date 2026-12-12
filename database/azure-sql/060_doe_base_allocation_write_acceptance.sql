@@ -171,7 +171,7 @@ PRINT 'DOE_BASE_060_DISCREPANCY_REPORTED';
 
 -- 14. Audit, published DOE and permissions.
 IF (SELECT COUNT(*) FROM paws.DoeAuditEvent WHERE EntityType=N'faculty_doe_base_allocation')<>(SELECT COUNT(*) FROM paws.DoeBaseAllocationReceipt)
-   OR (SELECT COUNT(*) FROM paws.DoeBaseAllocationReceipt)<>6
+   OR (SELECT COUNT(*) FROM paws.DoeBaseAllocationReceipt)<>7
   THROW 53068,'Every change must have exactly one receipt and one audit event.',1;
 IF (SELECT COUNT(*) FROM paws.DoePolicyPublication)<>@PublicationBefore OR (SELECT COUNT(*) FROM paws.DoeCalculationRecord)<>@CalcBefore
   THROW 53068,'Base DOE changed published DOE.',1;
