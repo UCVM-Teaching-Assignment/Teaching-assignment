@@ -938,6 +938,11 @@
         return exportMetadata(row);
       });
     }
+    const saveOfficeExportStatus=write(advanceOfficeExport);
+    function recordOfficeExportDownload(a,year,id){
+      // Exporting either format records the first download only. Explicit delivery actions stay ordered.
+      if(getOfficeExport(a,year,id).status==='Generated')saveOfficeExportStatus(a,year,id,'Exported');
+    }
     function officeExportTable(a,year,id){
       const receipt=getOfficeExport(a,year,id);
       const columns=[['Academic Year','year'],['Course','course'],['Topic','topic'],['Type','type'],['Date','date'],
@@ -1192,7 +1197,8 @@
       commitTeachingImport:write(commitTeachingImport),
       recoverTeachingImport:write(recoverTeachingImport),
       generateOfficeExport:write(generateOfficeExport),
-      advanceOfficeExport:write(advanceOfficeExport),
+      advanceOfficeExport:saveOfficeExportStatus,
+      recordOfficeExportDownload,
       officeExportTable,
       officeExportCsv,
       reset:write(reset),
