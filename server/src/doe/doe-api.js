@@ -318,6 +318,43 @@ function createDoeApi({ verifyToken, findUser, repository, calculationService, w
         return ok({ baseAllocations: { ...allocation, canEdit: allocation.canEdit && writeGates.doeAdmin === true } });
       });
     },
+    // AD-02: "same as last year" confirmation, one Faculty member or in bulk.
+    async confirmBaseAllocation(token, facultyId, payload) {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(key => !['academicYear','expectedVersion','reference'].includes(key))) {
+        return fail(400, 'INVALID_BASE_DOE', 'Confirmation accepts Academic Year, expectedVersion and a reference.');
+      }
+      const year = canonicalYear(payload.academicYear);
+      if (!year) return fail(400, 'INVALID_ACADEMIC_YEAR', 'A valid Academic Year is required.');
+      return invoke(token, true, async identity => {
+        if (!baseAllocationService?.confirm) return fail(501, 'BASE_DOE_NOT_SUPPORTED', 'Base DOE allocations require a supported backend.');
+        if (writeGates.doeAdmin !== true) return fail(503, 'WRITE_DISABLED', 'DOE writes are currently disabled.');
+        const allocation = await baseAllocationService.confirm({ actor: { uid: identity.uid, role: identity.role, name: identity.user.displayName }, facultyId, academicYear: year, expectedVersion: payload.expectedVersion, reference: payload.reference });
+        return ok({ baseAllocations: { ...allocation, canEdit: allocation.canEdit && writeGates.doeAdmin === true } });
+      });
+    },
+    async baseConfirmationPreview(token, query = {}) {
+      const year = canonicalYear(query.academicYear);
+      if (!year) return fail(400, 'INVALID_ACADEMIC_YEAR', 'A valid Academic Year is required.');
+      return invoke(token, true, async identity => {
+        if (!baseAllocationService?.confirmationPreview) return fail(501, 'BASE_DOE_NOT_SUPPORTED', 'Base DOE allocations require a supported backend.');
+        const preview = await baseAllocationService.confirmationPreview({ actor: { uid: identity.uid, role: identity.role }, academicYear: year });
+        return ok({ confirmationPreview: { ...preview, canEdit: preview.canEdit && writeGates.doeAdmin === true } });
+      });
+    },
+    async confirmBaseAllocations(token, payload) {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(key => !['academicYear','reference','faculty'].includes(key)) ||
+          !Array.isArray(payload.faculty) || payload.faculty.some(item => !item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !['facultyId','expectedVersion'].includes(key)))) {
+        return fail(400, 'INVALID_BASE_DOE', 'Bulk confirmation accepts Academic Year, a reference and the selected Faculty.');
+      }
+      const year = canonicalYear(payload.academicYear);
+      if (!year) return fail(400, 'INVALID_ACADEMIC_YEAR', 'A valid Academic Year is required.');
+      return invoke(token, true, async identity => {
+        if (!baseAllocationService?.confirmMany) return fail(501, 'BASE_DOE_NOT_SUPPORTED', 'Base DOE allocations require a supported backend.');
+        if (writeGates.doeAdmin !== true) return fail(503, 'WRITE_DISABLED', 'DOE writes are currently disabled.');
+        const result = await baseAllocationService.confirmMany({ actor: { uid: identity.uid, role: identity.role, name: identity.user.displayName }, academicYear: year, reference: payload.reference, faculty: payload.faculty });
+        return ok({ confirmations: { ...result, preview: { ...result.preview, canEdit: result.preview.canEdit && writeGates.doeAdmin === true } } });
+      });
+    },
     async saveTargetOverride(token, facultyId, payload) {
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
           Object.keys(payload).some(key => !['academicYear','override'].includes(key))) {

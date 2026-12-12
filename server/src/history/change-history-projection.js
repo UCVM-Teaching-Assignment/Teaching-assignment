@@ -147,8 +147,10 @@ function projectHistoryEvent(event,auth){
    for(let i=0;i<labels.length;i++)add(labels[i],get(before,'counts')?.[i],get(after,'counts')?.[i]);
    add('Source supervision DOE',get(before,'sourceDoe'),get(after,'sourceDoe'));add('Source allocation status',get(before,'allocationStatus'),get(after,'allocationStatus'));
   }else if(event.source==='doe'&&event.entityType==='faculty_doe_base_allocation'){
-   const values=list=>Array.isArray(list)?list.map(v=>`${v.allocationDoe}% ${v.effectiveFrom} to ${v.effectiveTo} (${v.documentReference})`).join('; ')||'None':undefined;
-   add('Category',get(before,'categoryCode'),get(after,'categoryCode'));
+   const every=get(after,'categoryCode')==='all';
+   const values=list=>Array.isArray(list)?list.map(v=>`${every?v.categoryCode+' ':''}${v.allocationDoe}% ${v.effectiveFrom} to ${v.effectiveTo} (${v.documentReference})`).join('; ')||'None':undefined;
+   add('Category',every?undefined:get(before,'categoryCode'),every?'All categories':get(after,'categoryCode'));
+   add('Confirmed from',undefined,get(after,'sourceAcademicYear'));
    add('Base DOE values',values(get(before,'values')),values(get(after,'values')));
    add('Document reference',undefined,get(after,'documentReference'));
   }else if(event.source==='doe'){

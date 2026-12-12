@@ -182,3 +182,13 @@ body{font-family:"Segoe UI",Arial,Helvetica,sans-serif;background:var(--bg);colo
 .p4-doe-base-section .p4-base-wide{grid-column:1/-1}
 @media(max-width:700px){.p4-doe-base-section .p4-base-fields{grid-template-columns:1fr 1fr}}
 .faculty-base-doe-host{grid-column:1/-1}
+.p4-doe-base-section .p4-base-group td{font-size:9.5px;text-transform:uppercase;color:var(--muted);background:var(--surface2)}
+.p4-doe-base-section .p4-base-sub td:first-child{padding-left:22px}
+.p4-doe-base-section .p4-base-total td{font-weight:700;border-top:2px solid var(--border)}
+.p4-doe-base-section .p4-base-flags ul{margin:4px 0 0 18px}
+.p4-doe-base-section .p4-base-pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;background:var(--surface2);border:1px solid var(--border)}
+.p4-doe-base-section .p4-base-pill.ok{background:#e7f5ec;border-color:#9fd3b2;color:#14532d}
+.p4-doe-base-section .p4-base-pill.warn{background:#fff4e0;border-color:#f0c27a;color:#7c3d00}
+.p4-doe-base-section .p4-base-confirm{margin:8px 0;padding:10px;border:1px dashed var(--border);border-radius:4px}
+.p4-doe-base-section .p4-base-confirm-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:9px;margin:8px 0}
+.p4-doe-base-section .p4-base-confirm-row .field{flex:1;min-width:220px}

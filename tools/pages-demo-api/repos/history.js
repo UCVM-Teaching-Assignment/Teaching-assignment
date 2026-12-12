@@ -15,7 +15,8 @@ const MAP = {
   activity_time_resolved: ['work', 'calendar_activity_time_resolved', 'calendar_activity'],
   faculty_doe_override_saved: ['doe', 'faculty_doe_override_saved', 'faculty_doe_target'], faculty_doe_override_cleared: ['doe', 'faculty_doe_override_cleared', 'faculty_doe_target'],
   manual_doe_saved: ['doe', 'manual_doe_saved', 'manual_doe_assignment'], manual_doe_deactivated: ['doe', 'manual_doe_deactivated', 'manual_doe_assignment'],
-  faculty_doe_base_allocation_saved: ['doe', 'faculty_doe_base_allocation_saved', 'faculty_doe_base_allocation'], faculty_doe_base_allocation_removed: ['doe', 'faculty_doe_base_allocation_removed', 'faculty_doe_base_allocation']
+  faculty_doe_base_allocation_saved: ['doe', 'faculty_doe_base_allocation_saved', 'faculty_doe_base_allocation'], faculty_doe_base_allocation_removed: ['doe', 'faculty_doe_base_allocation_removed', 'faculty_doe_base_allocation'],
+  faculty_doe_base_confirmed: ['doe', 'faculty_doe_base_confirmed', 'faculty_doe_base_allocation']
 };
 
 function seeded(store) {
