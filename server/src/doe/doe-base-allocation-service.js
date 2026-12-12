@@ -53,7 +53,8 @@ function diffOperations(current, next, action) {
     if (!c || c.synthetic) {
       if (nextActive) ops.push({ op: 'insert', allocationId: n.allocationId, categoryCode: n.categoryCode, allocationDoe: n.allocationDoe, effectiveFrom: n.effectiveFrom, effectiveTo: n.effectiveTo,
         documentReference: n.documentReference || null, sourceReference: n.sourceReference || null, attachmentUrl: n.attachmentUrl || null, notes: n.notes || null,
-        sourceAcademicYear: n.sourceAcademicYear || null, continuedFromAllocationId: n.continuedFromAllocationId || null });
+        sourceAcademicYear: n.sourceAcademicYear || null, continuedFromAllocationId: n.continuedFromAllocationId || null,
+        ...(action === 'confirm' && n.legacyAdditive === true ? { legacyAdditive: true } : {}) });
       continue;
     }
     const currentActive = c.active !== false;
@@ -98,10 +99,13 @@ function createDoeBaseAllocationService({ repository, idFactory = randomUUID, cl
     const sourceAcademicYear = policy.previousYear(academicYear);
     const previous = await repository.getFacultyBaseAllocations(facultyId, sourceAcademicYear, { actorUid: text(actor.uid) });
     const prevRows = (previous?.rows || []).filter(r => r.active !== false);
+    const valueDate = policy.yearBounds(sourceAcademicYear).end;
     const values = policy.yearEndValues(prevRows, sourceAcademicYear);
-    const summary = policy.summarize(values, fte, { legacyAdditive: legacyAdditiveCodes(prevRows) });
+    // Match the row that supplied the year-end value, not any earlier row.
+    const legacyAdditive = policy.SUB_CODES.filter(code => prevRows.find(row => row.categoryCode === code && row.effectiveFrom <= valueDate && row.effectiveTo >= valueDate)?.legacyAdditive === true);
+    const summary = policy.summarize(values, fte, { legacyAdditive });
     const reasons = Object.keys(values).length ? summary.flags : [{ code: 'NO_PREVIOUS_VALUES', category: null, message: `No base DOE is recorded for ${sourceAcademicYear}.` }];
-    return { sourceAcademicYear, valueDate: policy.yearBounds(sourceAcademicYear).end, values, totalDoe: summary.totalDoe, expectedDoe: summary.expectedDoe, eligible: reasons.length === 0, reasons };
+    return { sourceAcademicYear, valueDate, values, legacyAdditive, totalDoe: summary.totalDoe, expectedDoe: summary.expectedDoe, eligible: reasons.length === 0, reasons };
   }
 
   function teachingOf(rows, academicYear, target) {
@@ -372,7 +376,8 @@ function createDoeBaseAllocationService({ repository, idFactory = randomUUID, cl
         const created = Object.entries(suggested.values).map(([categoryCode, allocationDoe]) => ({
           allocationId: idFactory(), facultyId: id, academicYear: y, categoryCode, allocationDoe, effectiveFrom: bounds.start, effectiveTo: bounds.end,
           documentReference: ref, attachmentUrl: null, notes: `Same as ${suggested.sourceAcademicYear} (value on ${suggested.valueDate})`,
-          sourceAcademicYear: suggested.sourceAcademicYear, active: true, createdAtUtc: changedAt, updatedAtUtc: changedAt, createdBy: text(actor.uid)
+          sourceAcademicYear: suggested.sourceAcademicYear, ...(suggested.legacyAdditive.includes(categoryCode) ? { legacyAdditive: true } : {}),
+          active: true, createdAtUtc: changedAt, updatedAtUtc: changedAt, createdBy: text(actor.uid)
         }));
         // A synthesized Teaching row (no stored rows yet) is replaced by the confirmed value.
         const kept = rows.map(r => r.synthetic ? { ...r, active: false } : { ...r });

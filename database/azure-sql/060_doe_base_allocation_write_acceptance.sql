@@ -135,6 +135,26 @@ IF NOT EXISTS(SELECT 1 FROM paws.DoeBaseAllocationSet WHERE FacultyId=@A AND Aca
                 AND ConfirmationSourceYear=N'2026-27' AND ConfirmationReference=N'Confirmed same as 2026-27' AND ConfirmationRevision=Revision AND ConfirmationReceiptId=@R5)
    OR NOT EXISTS(SELECT 1 FROM paws.DoeFacultyTarget WHERE FacultyId=@A AND AcademicYear=N'2027-28' AND ContractTeachingDoe=40 AND OverrideDoe IS NULL)
   THROW 53068,'Confirmation was not recorded with its source and reference.',1;
+-- Carry the additive counting mode only from a matching dated prior-year row.
+UPDATE paws.DoeFacultyAllocation SET EffectiveFrom='2026-05-01',EffectiveTo='2027-04-30'
+ WHERE FacultyId=@B AND AcademicYear=N'2026-27' AND CategoryCode=N'onboarding' AND LegacyAdditive=1;
+DECLARE @RCarry uniqueidentifier='0a060000-0000-4000-8000-000000000108';
+DECLARE @CarryRow uniqueidentifier='0a060000-0000-4000-8000-000000000207';
+SET @Ops=N'[{"op":"insert","allocationId":"'+CONVERT(nvarchar(36),@CarryRow)+N'","categoryCode":"onboarding","allocationDoe":5,"effectiveFrom":"2027-05-01","effectiveTo":"2028-04-30","legacyAdditive":true,"sourceAcademicYear":"2026-27"}]';
+BEGIN TRY EXEC paws_api.ApplyFacultyBaseAllocationChange @ActorFirebaseUid=N'ad03-owner',@ReceiptId=@RCarry,@RequestSha256=@ShaA,@FacultyId=@B,@AcademicYear=N'2027-28',@ExpectedRevision=0,@Action=N'save',
+  @DocumentReference=N'Synthetic document',@OperationsJson=@Ops,@CategoriesJson=N'["onboarding"]',@BeforeJson=N'[]',@AfterJson=@Ops; SET @Err=0; END TRY BEGIN CATCH SET @Err=ERROR_NUMBER(); END CATCH;
+IF @Err<>53060 OR EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation WHERE DoeFacultyAllocationId=@CarryRow)
+  THROW 53068,'An ordinary save accepted an additive flag.',1;
+SET @Json=REPLACE(@Ops,N'"allocationDoe":5',N'"allocationDoe":6');
+BEGIN TRY EXEC paws_api.ApplyFacultyBaseAllocationChange @ActorFirebaseUid=N'ad03-owner',@ReceiptId=@RCarry,@RequestSha256=@ShaA,@FacultyId=@B,@AcademicYear=N'2027-28',@ExpectedRevision=0,@Action=N'confirm',
+  @DocumentReference=N'Confirmed same as 2026-27',@OperationsJson=@Json,@CategoriesJson=N'["all"]',@BeforeJson=N'[]',@AfterJson=@Json,@ConfirmationJson=N'{"sourceAcademicYear":"2026-27"}'; SET @Err=0; END TRY BEGIN CATCH SET @Err=ERROR_NUMBER(); END CATCH;
+IF @Err<>53060 OR EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation WHERE DoeFacultyAllocationId=@CarryRow)
+  THROW 53068,'Confirmation accepted an additive value that did not match the source.',1;
+EXEC paws_api.ApplyFacultyBaseAllocationChange @ActorFirebaseUid=N'ad03-owner',@ReceiptId=@RCarry,@RequestSha256=@ShaA,@FacultyId=@B,@AcademicYear=N'2027-28',@ExpectedRevision=0,@Action=N'confirm',
+  @DocumentReference=N'Confirmed same as 2026-27',@OperationsJson=@Ops,@CategoriesJson=N'["all"]',@BeforeJson=N'[]',@AfterJson=@Ops,@ConfirmationJson=N'{"sourceAcademicYear":"2026-27"}';
+IF NOT EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation WHERE DoeFacultyAllocationId=@CarryRow AND FacultyId=@B
+              AND AllocationDoe=5 AND LegacyAdditive=1 AND SourceAcademicYear=N'2026-27' AND Active=1)
+  THROW 53068,'Confirmation lost the additive counting mode.',1;
 PRINT 'DOE_BASE_060_CONFIRMATION_OK';
 
 -- 13. Discrepancies are reported, never repaired: an import-style change to the target after dated Teaching exists.

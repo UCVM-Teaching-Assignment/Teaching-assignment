@@ -293,8 +293,8 @@ function createDoeBaseAllocationRepository(store) {
       const nextRows = input.nextRows.filter(r => !(r.synthetic && r.active === false)).map(r => { const row = clone(r); delete row.synthetic; return row; });
       const active = nextRows.filter(r => r.active !== false);
       for (const a of active) for (const b of active) if (a !== b && a.categoryCode === b.categoryCode && a.effectiveFrom <= b.effectiveTo && b.effectiveFrom <= a.effectiveTo) throw refuse('BASE_DOE_OVERLAP', 'Two values cover the same day.', 409);
-      const inserted = new Set(input.operations.filter(o => o.op === 'insert').map(o => o.allocationId));
-      for (const row of nextRows) if (inserted.has(row.allocationId)) Object.assign(row, { receiptId, legacyAdditive: false });
+      const inserted = new Map(input.operations.filter(o => o.op === 'insert').map(o => [o.allocationId, o]));
+      for (const row of nextRows) if (inserted.has(row.allocationId)) Object.assign(row, { receiptId, legacyAdditive: inserted.get(row.allocationId).legacyAdditive === true });
       const list = all();
       for (let i = list.length - 1; i >= 0; i--) if (list[i].facultyId === facultyId && list[i].academicYear === academicYear) list.splice(i, 1);
       list.push(...nextRows.map(r => ({ ...r, facultyId, academicYear })));

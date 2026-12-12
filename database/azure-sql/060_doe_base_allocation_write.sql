@@ -237,17 +237,28 @@ BEGIN
 
     DECLARE @Ops TABLE(Seq int IDENTITY(1,1) PRIMARY KEY, Op nvarchar(16), AllocationId uniqueidentifier, CategoryCode nvarchar(64), AllocationDoe decimal(12,6),
       EffectiveFrom date, EffectiveTo date, DocumentReference nvarchar(512), SourceReference nvarchar(512), AttachmentUrl nvarchar(1024), Notes nvarchar(1000),
-      SourceAcademicYear nvarchar(32), ContinuedFromAllocationId uniqueidentifier, DeactivatedReason nvarchar(32));
-    INSERT @Ops(Op,AllocationId,CategoryCode,AllocationDoe,EffectiveFrom,EffectiveTo,DocumentReference,SourceReference,AttachmentUrl,Notes,SourceAcademicYear,ContinuedFromAllocationId,DeactivatedReason)
-    SELECT op,allocationId,categoryCode,allocationDoe,effectiveFrom,effectiveTo,documentReference,sourceReference,attachmentUrl,notes,sourceAcademicYear,continuedFromAllocationId,deactivatedReason
+      SourceAcademicYear nvarchar(32), ContinuedFromAllocationId uniqueidentifier, DeactivatedReason nvarchar(32), LegacyAdditive bit);
+    INSERT @Ops(Op,AllocationId,CategoryCode,AllocationDoe,EffectiveFrom,EffectiveTo,DocumentReference,SourceReference,AttachmentUrl,Notes,SourceAcademicYear,ContinuedFromAllocationId,DeactivatedReason,LegacyAdditive)
+    SELECT op,allocationId,categoryCode,allocationDoe,effectiveFrom,effectiveTo,documentReference,sourceReference,attachmentUrl,notes,sourceAcademicYear,continuedFromAllocationId,deactivatedReason,legacyAdditive
       FROM OPENJSON(@OperationsJson) WITH (op nvarchar(16), allocationId uniqueidentifier, categoryCode nvarchar(64), allocationDoe decimal(12,6), effectiveFrom date, effectiveTo date,
         documentReference nvarchar(512), sourceReference nvarchar(512), attachmentUrl nvarchar(1024), notes nvarchar(1000), sourceAcademicYear nvarchar(32),
-        continuedFromAllocationId uniqueidentifier, deactivatedReason nvarchar(32));
+        continuedFromAllocationId uniqueidentifier, deactivatedReason nvarchar(32), legacyAdditive bit);
     IF NOT EXISTS(SELECT 1 FROM @Ops) AND @Action<>N'confirm' THROW 53060,'BASE_DOE_NOTHING_TO_CHANGE',1;
     IF EXISTS(SELECT 1 FROM @Ops WHERE Op NOT IN (N'insert',N'trim',N'deactivate',N'reactivate') OR AllocationId IS NULL)
       OR EXISTS(SELECT 1 FROM @Ops o WHERE o.Op<>N'insert' AND NOT EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation a WITH (UPDLOCK,HOLDLOCK) WHERE a.DoeFacultyAllocationId=o.AllocationId AND a.FacultyId=@FacultyId AND a.AcademicYear=@AcademicYear))
       OR EXISTS(SELECT 1 FROM @Ops WHERE Op=N'insert' AND (AllocationDoe IS NULL OR AllocationDoe<0 OR AllocationDoe>100 OR EffectiveFrom IS NULL OR EffectiveTo IS NULL OR CategoryCode IS NULL))
       OR EXISTS(SELECT 1 FROM @Ops WHERE Op IN (N'trim',N'reactivate') AND (EffectiveFrom IS NULL OR EffectiveTo IS NULL))
+      THROW 53060,'BASE_DOE_INVALID_OPERATION',1;
+    -- Only confirmation may carry additive counting, from an unchanged prior year-end source.
+    DECLARE @PriorYearEnd date=DATEADD(day,-1,@YearStart);
+    DECLARE @PriorYear nvarchar(32)=CONCAT(YEAR(@PriorYearEnd)-1,N'-',RIGHT(CONVERT(nvarchar(4),YEAR(@PriorYearEnd)),2));
+    IF EXISTS(SELECT 1 FROM @Ops o WHERE o.LegacyAdditive=1 AND
+      (@Action<>N'confirm' OR o.Op<>N'insert' OR o.CategoryCode IN (N'teaching',N'research',N'service_admin')
+       OR ISNULL(o.SourceAcademicYear,N'')<>@PriorYear OR o.EffectiveFrom<>@YearStart OR o.EffectiveTo<>@YearEnd
+       OR NOT EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation s WITH (UPDLOCK,HOLDLOCK)
+          WHERE s.FacultyId=@FacultyId AND s.AcademicYear=@PriorYear AND s.CategoryCode=o.CategoryCode
+            AND s.Active=1 AND s.LegacyAdditive=1 AND s.AllocationDoe=o.AllocationDoe
+            AND s.EffectiveFrom<=@PriorYearEnd AND s.EffectiveTo>=@PriorYearEnd)))
       THROW 53060,'BASE_DOE_INVALID_OPERATION',1;
     DECLARE @PolicyVersionId uniqueidentifier;
     IF EXISTS(SELECT 1 FROM @Ops WHERE Op=N'insert')
@@ -267,7 +278,7 @@ BEGIN
       EffectiveFrom,EffectiveTo,DocumentReference,AttachmentUrl,Notes,LegacyAdditive,SourceAcademicYear,ContinuedFromAllocationId,ReceiptId,CreatedBy,UpdatedBy)
     SELECT o.AllocationId,@FacultyId,@AcademicYear,o.CategoryCode,o.AllocationDoe,
            COALESCE(NULLIF(LTRIM(RTRIM(o.SourceReference)),N''),NULLIF(LTRIM(RTRIM(o.DocumentReference)),N''),N'PAWS base DOE'),
-           @PolicyVersionId,1,o.EffectiveFrom,o.EffectiveTo,NULLIF(LTRIM(RTRIM(o.DocumentReference)),N''),o.AttachmentUrl,o.Notes,0,o.SourceAcademicYear,o.ContinuedFromAllocationId,@ReceiptId,@ActorFirebaseUid,@ActorFirebaseUid
+           @PolicyVersionId,1,o.EffectiveFrom,o.EffectiveTo,NULLIF(LTRIM(RTRIM(o.DocumentReference)),N''),o.AttachmentUrl,o.Notes,ISNULL(o.LegacyAdditive,0),o.SourceAcademicYear,o.ContinuedFromAllocationId,@ReceiptId,@ActorFirebaseUid,@ActorFirebaseUid
       FROM @Ops o WHERE o.Op=N'insert';
     -- One value per day per category.
     IF EXISTS(SELECT 1 FROM paws.DoeFacultyAllocation a JOIN paws.DoeFacultyAllocation b
