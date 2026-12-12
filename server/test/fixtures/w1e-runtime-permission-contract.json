@@ -197,5 +197,14 @@
   ],
   "availabilityReadProcedures": [
     "paws_api.ListFacultyAvailability"
+  ],
+  "baseDoeReadProcedures": [
+    "paws_api.GetFacultyBaseAllocations",
+    "paws_api.ListBaseAllocationFaculty",
+    "paws_api.ListFacultyBaseAllocationReceipts",
+    "paws_api.ListFacultyBaseAllocationDiscrepancies"
+  ],
+  "baseDoeWriteProcedures": [
+    "paws_api.ApplyFacultyBaseAllocationChange"
   ]
 }

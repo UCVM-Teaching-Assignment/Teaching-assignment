@@ -724,6 +724,8 @@ function createSqlDashboardRepository(db) {
             WHERE a.FacultyId = @facultyId
               AND a.AcademicYear = @academicYear
               AND a.Active = 1
+              -- AD-03: Teaching is shown from the target; dated Teaching rows (060) are not allocations here.
+              AND a.CategoryCode <> N'teaching'
             ORDER BY a.CategoryCode, a.DoeFacultyAllocationId`,
           { facultyId, academicYear: resolvedYear }
         ),
@@ -1235,6 +1237,7 @@ function createSqlDashboardRepository(db) {
            FROM paws.DoeFacultyAllocation a
           WHERE a.AcademicYear = @academicYear
             AND a.Active = 1
+            AND a.CategoryCode <> N'teaching'
           GROUP BY a.CategoryCode
           ORDER BY a.CategoryCode`,
         { academicYear: resolvedYear }

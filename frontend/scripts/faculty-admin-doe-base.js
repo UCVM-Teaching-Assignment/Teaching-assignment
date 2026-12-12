@@ -1,8 +1,12 @@
 // AD-01: Base DOE allocations in Edit Faculty.
 // Shows every category's dated base values, the calendar-day weighted annual
 // base, the value in effect on a chosen date, and the annual Teaching target.
-// Developer and Owner / ADFA General may add or remove dated values; every
-// change needs a document reference. Administrator / ADFA Regular view only.
+// Developer and Owner / ADFA General may change values; Administrator / ADFA
+// Regular view values and their change history only.
+// AD-03: every change is previewed (before/after and the Teaching target)
+// and then confirmed. Changing a recorded value is a contract amendment or a
+// data-entry correction; removing or reversing a change also needs a reason
+// and a document reference. One request ID per change makes a retry safe.
 (() => {
   'use strict';
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
@@ -13,6 +17,13 @@
     if (!annual.complete) return `<span class="p4-base-missing">Incomplete · covers ${esc(annual.coveredDays)} of ${esc(annual.totalDays)} days</span>`;
     return esc(pct(annual.value));
   }
+  const newRequestId = () => (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') ? globalThis.crypto.randomUUID()
+    : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
+  const ACTIONS = { save: 'New value', amend: 'Contract amendment', correct: 'Data-entry correction', remove: 'Removal', reverse: 'Reversal', confirm: 'Same as last year' };
+  const valueList = rows => {
+    const list = rows || [], many = new Set(list.map(r => r.categoryCode)).size > 1;
+    return list.length ? list.map(r => `${many ? esc(String(r.categoryCode).replace(/_/g, ' ')) + ' ' : ''}${esc(pct(r.allocationDoe))} · ${esc(r.effectiveFrom)} → ${esc(r.effectiveTo)}`).join('<br>') : '<span class="p4-base-ref">None</span>';
+  };
   function create({ api, academicYear, onSaved = () => {}, canWrite = () => false } = {}) {
     function shell(id, extraClass, year) {
       const section = document.createElement('section');
@@ -39,7 +50,7 @@
       attach({ section, root: host, year, facultyId, readOnly: true, isCurrent: () => true });
     }
     function attach({ section, root, year, facultyId, readOnly, isCurrent }) {
-      let data = null, asOf = '', disposed = false;
+      let data = null, asOf = '', disposed = false, changes = null, pending = null;
       const current = () => !disposed && section.isConnected && isCurrent();
       const body = () => section.querySelector('.p4-base-body');
       const status = (message, error = false) => { const node = section.querySelector('.p4-base-status'); if (node) { node.textContent = message; node.classList.toggle('error', error); } };
@@ -77,25 +88,67 @@
           ${flags}
           <label class="field p4-base-asof"><span class="field-label">In effect on</span><input type="date" class="input" data-base-asof min="${esc(data.yearStart)}" max="${esc(data.yearEnd)}" value="${esc(data.asOf)}"></label>
           <div class="table-scroll"><table class="doe-breakdown-table p4-base-table"><thead><tr><th>Category</th><th>Annual base</th><th>In effect on ${esc(data.asOf)}</th><th>Dated values · document reference</th></tr></thead><tbody>${rows}</tbody></table></div>
-          ${editable ? `<div class="p4-doe-new p4-base-new"><h4>Record a base DOE value</h4><p class="aux-note">The new value applies only to its own dates. Values already recorded for other dates are kept; for example, a contract amendment effective January 1 ends the earlier value on December 31.</p>
+          <div class="p4-base-preview" aria-live="polite"></div>
+          ${editable ? `<div class="p4-doe-new p4-base-new"><h4>Record a change</h4><p class="aux-note">Choose what kind of change this is. A new value fills dates with nothing recorded. A contract amendment applies from its effective date and keeps the earlier value for the dates before it. A data-entry correction replaces one wrong value over its original dates. The original stays in the history in every case. You will see a preview before anything is saved.</p>
             <div class="p4-base-fields">
-              <label class="field"><span class="field-label">Category</span><select class="select" data-base-field="categoryCode">${options}</select></label>
+              <label class="field p4-base-wide"><span class="field-label">Change type</span><select class="select" data-base-field="mode"><option value="save">New value (nothing recorded for these dates)</option><option value="amend">Contract amendment from an effective date</option><option value="correct">Data-entry correction of one recorded value</option></select></label>
+              <label class="field p4-base-wide" data-base-correct-only hidden><span class="field-label">Value to correct</span><select class="select" data-base-field="allocationId">${data.categories.flatMap(c => c.entries.map(e => `<option value="${esc(e.allocationId)}">${esc(c.label)} · ${esc(pct(e.allocationDoe))} · ${esc(e.effectiveFrom)} → ${esc(e.effectiveTo)}</option>`)).join('')}</select></label>
+              <label class="field" data-base-not-correct><span class="field-label">Category</span><select class="select" data-base-field="categoryCode">${options}</select></label>
               <label class="field"><span class="field-label">DOE %</span><input class="input" type="number" min="0" max="100" step="any" data-base-field="allocationDoe" placeholder="0 to 100"></label>
-              <label class="field"><span class="field-label">Effective from</span><input class="input" type="date" data-base-field="effectiveFrom" min="${esc(data.yearStart)}" max="${esc(data.yearEnd)}" value="${esc(data.yearStart)}"></label>
-              <label class="field"><span class="field-label">Effective to</span><input class="input" type="date" data-base-field="effectiveTo" min="${esc(data.yearStart)}" max="${esc(data.yearEnd)}" value="${esc(data.yearEnd)}"></label>
+              <label class="field" data-base-not-correct><span class="field-label">Effective from</span><input class="input" type="date" data-base-field="effectiveFrom" min="${esc(data.yearStart)}" max="${esc(data.yearEnd)}" value="${esc(data.yearStart)}"></label>
+              <label class="field" data-base-not-correct><span class="field-label">Effective to</span><input class="input" type="date" data-base-field="effectiveTo" min="${esc(data.yearStart)}" max="${esc(data.yearEnd)}" value="${esc(data.yearEnd)}"></label>
               <label class="field p4-base-wide"><span class="field-label">Document reference · required</span><input class="input" maxlength="512" data-base-field="documentReference" placeholder="e.g. Contract amendment 2026-031, signed 2026-12-15"></label>
               <label class="field p4-base-wide"><span class="field-label">Link to document · optional</span><input class="input" type="url" maxlength="1024" data-base-field="attachmentUrl" placeholder="https://…"></label>
               <label class="field p4-base-wide"><span class="field-label">Notes · optional</span><input class="input" maxlength="1000" data-base-field="notes"></label>
+              <label class="field p4-base-wide" data-base-reason-field hidden><span class="field-label">Reason · required</span><input class="input" maxlength="1000" data-base-field="reason" placeholder="Why this value is changing"></label>
             </div>
-            <div class="p4-doe-row-footer"><span class="toolbar-note p4-base-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-primary" data-base-save>Save base DOE</button></div></div>`
-          : '<p class="toolbar-note p4-base-status" role="status" aria-live="polite"></p>'}`;
+            <div class="p4-doe-row-footer"><span class="toolbar-note p4-base-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-primary" data-base-save>Preview change</button></div></div>`
+          : '<p class="toolbar-note p4-base-status" role="status" aria-live="polite"></p>'}
+          <div class="p4-base-history"><h4>Change history</h4><div class="p4-base-history-body"><div class="empty">Loading changes…</div></div></div>`;
+        renderPending(); renderHistory();
+      }
+
+      // AD-03: the pending change's before/after, with Confirm and Cancel.
+      function renderPending() {
+        const host = section.querySelector('.p4-base-preview'); if (!host) return;
+        if (!pending) { host.innerHTML = ''; return; }
+        const p = pending.preview, t = p.teachingTarget || {};
+        const targetLine = (t.before && t.after && (t.before.effectiveTargetDoe !== t.after.effectiveTargetDoe || t.before.annualBaseDoe !== t.after.annualBaseDoe))
+          ? `<p>Annual Teaching target: <strong>${t.before.effectiveTargetDoe === null ? 'Needs Review' : esc(pct(t.before.effectiveTargetDoe))}</strong> → <strong>${t.after.effectiveTargetDoe === null ? 'Needs Review' : esc(pct(t.after.effectiveTargetDoe))}</strong>${t.after.overrideDoe !== null && t.after.overrideDoe !== undefined ? ' (Office override still applies)' : ''}.</p>` : '<p class="p4-base-ref">The annual Teaching target does not change.</p>';
+        const cats = (p.categories || []).filter(c => c.categoryCode !== 'all').map(c => `<tr><td>${esc(c.label)}</td><td>${annualLabel(c.beforeAnnual)}</td><td>${annualLabel(c.afterAnnual)}</td></tr>`).join('');
+        host.innerHTML = `<div class="p4-base-confirm p4-base-pending" role="region" aria-label="Preview of the change"><h4>Preview · ${esc(ACTIONS[p.action] || p.action)}</h4>
+          ${p.reverses ? `<p>Reverses the ${esc((ACTIONS[p.reverses.action] || p.reverses.action).toLowerCase())} of ${esc(String(p.reverses.createdAtUtc || '').slice(0, 10))}${p.reverses.reason ? ` (${esc(p.reverses.reason)})` : ''}.</p>` : ''}
+          <div class="table-scroll"><table class="doe-breakdown-table"><thead><tr><th>Before</th><th>After</th></tr></thead><tbody><tr><td>${valueList(p.before)}</td><td>${valueList(p.after)}</td></tr></tbody></table></div>
+          ${cats ? `<div class="table-scroll"><table class="doe-breakdown-table"><thead><tr><th>Category</th><th>Annual before</th><th>Annual after</th></tr></thead><tbody>${cats}</tbody></table></div>` : ''}
+          ${targetLine}
+          <p class="aux-note">Nothing is saved until you confirm. Published DOE is not changed.</p>
+          <div class="p4-base-confirm-row"><button type="button" class="btn btn-primary" data-base-pending-confirm>Confirm and save</button><button type="button" class="btn" data-base-pending-cancel>Cancel</button></div></div>`;
+        host.querySelector('[data-base-pending-confirm]')?.focus();
+      }
+      function renderHistory() {
+        const host = section.querySelector('.p4-base-history-body'); if (!host || changes === null) return;
+        const editable = !readOnly && data.canEdit === true && canWrite();
+        const list = changes.changes || [];
+        host.innerHTML = list.length ? `<div class="table-scroll"><table class="doe-breakdown-table p4-base-history-table"><thead><tr><th>When · who</th><th>Change</th><th>Before</th><th>After</th><th>Reason · document</th>${editable ? '<th><span class="sr-only">Reverse</span></th>' : ''}</tr></thead><tbody>
+          ${list.map(c => `<tr data-receipt-id="${esc(c.receiptId)}"><td>${esc(String(c.createdAtUtc || '').slice(0, 10))}<br><span class="p4-base-ref">${esc(c.actorName || c.actorUid)}</span></td><td>${esc(ACTIONS[c.action] || c.action)}<br><span class="p4-base-ref">${esc((c.categories || []).map(code => code === 'all' ? 'All categories' : (data.categories.find(x => x.categoryCode === code)?.label || code)).join(', '))}</span>${c.reversedByReceiptId ? '<br><span class="p4-base-pill warn">Reversed</span>' : ''}</td><td>${valueList(c.before)}</td><td>${valueList(c.after)}</td><td>${esc(c.reason || '—')}<br><span class="p4-base-ref">${esc(c.documentReference || '')}</span></td>${editable ? `<td>${c.canReverse ? '<button type="button" class="btn btn-small" data-base-reverse>Reverse…</button>' : ''}</td>` : ''}</tr>`).join('')}
+          </tbody></table></div><p class="aux-note">A change can be reversed only while no later change to the same category still stands.</p>` : '<p class="p4-base-ref">No changes recorded through PAWS for this year.</p>';
+      }
+      async function loadHistory() {
+        try { const result = await api.doeBaseAllocationHistory(facultyId, { academicYear: year }); if (!current()) return; changes = result; renderHistory(); }
+        catch (error) { const host = section.querySelector('.p4-base-history-body'); if (host && current()) host.innerHTML = `<p class="p4-base-ref">${esc(error.status === 501 ? 'Change history is not available on this backend.' : (error.message || 'Change history could not be loaded.'))}</p>`; }
+      }
+      function syncMode() {
+        const mode = section.querySelector('[data-base-field="mode"]')?.value || 'save';
+        section.querySelectorAll('[data-base-correct-only]').forEach(n => { n.hidden = mode !== 'correct'; });
+        section.querySelectorAll('[data-base-not-correct]').forEach(n => { n.hidden = mode === 'correct'; });
+        const reason = section.querySelector('[data-base-reason-field]'); if (reason) reason.hidden = mode === 'save';
       }
 
       async function load() {
         try {
           const result = await api.doeBaseAllocations(facultyId, { academicYear: year, ...(asOf ? { asOf } : {}) });
           if (!current()) return;
-          data = result; render();
+          data = result; render(); loadHistory();
         } catch (error) {
           if (current()) body().innerHTML = `<div class="warn-box" role="alert">${esc(error.code === 'ROLE_DENIED' || error.status === 403 ? 'Base DOE is available to administrators only.' : (error.message || 'Base DOE could not be loaded.'))}</div>`;
         }
@@ -105,26 +158,47 @@
         try {
           const result = await work();
           if (!current()) return;
-          data = result; render(); status(success);
+          pending = null; data = result; render(); status(success); loadHistory();
           await onSaved(facultyId);
         } catch (error) {
           if (!current()) return;
           section.querySelectorAll('button').forEach(b => { b.disabled = false; });
-          status(error.code === 'BASE_DOE_CHANGED' ? 'Base DOE changed since this page loaded. Reopen Edit Faculty and try again.' : error.code === 'BASE_DOE_ALREADY_RECORDED' ? 'Base DOE is already recorded for this year. Edit the values instead.' : (error.message || 'Base DOE could not be saved.'), true);
+          if (['BASE_DOE_CHANGED', 'BASE_DOE_RECEIPT_CONFLICT', 'BASE_DOE_REVERSAL_BLOCKED'].includes(error.code)) { pending = null; renderPending(); }
+          status(error.code === 'BASE_DOE_CHANGED' ? 'Base DOE changed since this page loaded. Reopen Edit Faculty and try again.' : error.code === 'BASE_DOE_ALREADY_RECORDED' ? 'Base DOE is already recorded for this year. Edit the values instead.' : error.code === 'BASE_DOE_MODE_REQUIRED' ? 'A value is already recorded for these dates. Choose Contract amendment or Data-entry correction.' : (error.message || 'Base DOE could not be saved.'), true);
         }
       }
 
+      // One request ID per previewed change: pressing Confirm again after a
+      // lost response cannot save it twice.
+      async function showPreview(kind, payload, fetchPreview, allocationId = null) {
+        status('Preparing preview…');
+        try {
+          const preview = await fetchPreview();
+          if (!current()) return;
+          pending = { kind, payload, preview, allocationId, requestId: newRequestId() };
+          renderPending(); status('Review the preview, then confirm.');
+        } catch (error) {
+          if (!current()) return;
+          status(error.code === 'BASE_DOE_MODE_REQUIRED' ? 'A value is already recorded for these dates. Choose Contract amendment or Data-entry correction.' : error.code === 'BASE_DOE_REVERSAL_BLOCKED' ? 'A later change to the same category still stands. Reverse the later change first.' : (error.message || 'The preview could not be prepared.'), true);
+        }
+      }
       section.addEventListener('change', event => {
         if (event.target.matches('[data-base-asof]') && data) { asOf = event.target.value; load(); }
+        if (event.target.matches('[data-base-field="mode"]')) syncMode();
       });
       section.addEventListener('click', event => {
         const save = event.target.closest('[data-base-save]');
         if (save) {
           const field = name => section.querySelector(`[data-base-field="${name}"]`)?.value ?? '';
-          const change = { categoryCode: field('categoryCode'), allocationDoe: field('allocationDoe'), effectiveFrom: field('effectiveFrom'), effectiveTo: field('effectiveTo'), documentReference: field('documentReference'), attachmentUrl: field('attachmentUrl'), notes: field('notes') };
+          const mode = field('mode') || 'save';
+          const change = mode === 'correct'
+            ? { allocationDoe: field('allocationDoe'), documentReference: field('documentReference'), attachmentUrl: field('attachmentUrl'), notes: field('notes') }
+            : { categoryCode: field('categoryCode'), allocationDoe: field('allocationDoe'), effectiveFrom: field('effectiveFrom'), effectiveTo: field('effectiveTo'), documentReference: field('documentReference'), attachmentUrl: field('attachmentUrl'), notes: field('notes') };
           if (text(change.allocationDoe) === '') { status('Enter the DOE %. Use 0 for an explicit zero.', true); return; }
           if (text(change.documentReference).length < 3) { status('A document reference is required.', true); return; }
-          apply(() => api.saveDoeBaseAllocation(facultyId, { academicYear: year, expectedVersion: data.versionToken, change }), 'Base DOE saved.');
+          if (mode !== 'save' && text(field('reason')).length < 3) { status('A reason is required for an amendment or a correction.', true); return; }
+          const payload = { academicYear: year, expectedVersion: data.versionToken, mode, change, ...(mode !== 'save' ? { reason: field('reason') } : {}), ...(mode === 'correct' ? { allocationId: field('allocationId') } : {}) };
+          showPreview('save', payload, () => api.saveDoeBaseAllocation(facultyId, { ...payload, preview: true }));
           return;
         }
         const confirmButton = event.target.closest('[data-base-confirm]');
@@ -138,16 +212,46 @@
         if (remove) {
           const entry = remove.closest('[data-allocation-id]');
           if (entry.querySelector('.p4-base-remove-confirm')) return;
-          entry.insertAdjacentHTML('beforeend', '<div class="p4-base-remove-confirm"><input class="input" maxlength="512" data-base-remove-ref placeholder="Document reference for removing this value"> <button type="button" class="btn btn-small" data-base-remove-confirm>Confirm remove</button> <button type="button" class="btn btn-small" data-base-remove-cancel>Cancel</button></div>');
-          entry.querySelector('[data-base-remove-ref]').focus();
+          entry.insertAdjacentHTML('beforeend', '<div class="p4-base-remove-confirm"><input class="input" maxlength="1000" data-base-remove-reason placeholder="Reason for removing this value" aria-label="Reason for removing this value"> <input class="input" maxlength="512" data-base-remove-ref placeholder="Document reference" aria-label="Document reference for removing this value"> <button type="button" class="btn btn-small" data-base-remove-confirm>Preview removal</button> <button type="button" class="btn btn-small" data-base-remove-cancel>Cancel</button></div>');
+          entry.querySelector('[data-base-remove-reason]').focus();
           return;
         }
         if (event.target.closest('[data-base-remove-cancel]')) { event.target.closest('.p4-base-remove-confirm').remove(); return; }
         const confirm = event.target.closest('[data-base-remove-confirm]');
         if (confirm) {
-          const entry = confirm.closest('[data-allocation-id]'), reference = entry.querySelector('[data-base-remove-ref]').value;
-          if (text(reference).length < 3) { status('A document reference is required to remove a value.', true); return; }
-          apply(() => api.removeDoeBaseAllocation(facultyId, entry.dataset.allocationId, { academicYear: year, expectedVersion: data.versionToken, documentReference: reference }), 'Base DOE value removed. Its dates are now uncovered.');
+          const entry = confirm.closest('[data-allocation-id]'), reference = entry.querySelector('[data-base-remove-ref]').value, reason = entry.querySelector('[data-base-remove-reason]').value;
+          if (text(reason).length < 3 || text(reference).length < 3) { status('A reason and a document reference are required to remove a value.', true); return; }
+          const allocationId = entry.dataset.allocationId, payload = { academicYear: year, expectedVersion: data.versionToken, documentReference: reference, reason };
+          showPreview('remove', payload, () => api.removeDoeBaseAllocation(facultyId, allocationId, { ...payload, preview: true }), allocationId);
+          return;
+        }
+        // AD-03: reverse one change from the history.
+        const reverse = event.target.closest('[data-base-reverse]');
+        if (reverse) {
+          const row = reverse.closest('[data-receipt-id]');
+          if (row.nextElementSibling?.classList.contains('p4-base-reverse-row')) return;
+          row.insertAdjacentHTML('afterend', `<tr class="p4-base-reverse-row"><td colspan="6"><div class="p4-base-remove-confirm"><input class="input" maxlength="1000" data-base-reverse-reason placeholder="Reason for reversing this change" aria-label="Reason for reversing this change"> <input class="input" maxlength="512" data-base-reverse-ref placeholder="Document reference" aria-label="Document reference for the reversal"> <button type="button" class="btn btn-small" data-base-reverse-preview>Preview reversal</button> <button type="button" class="btn btn-small" data-base-reverse-cancel>Cancel</button></div></td></tr>`);
+          row.nextElementSibling.querySelector('[data-base-reverse-reason]').focus();
+          return;
+        }
+        if (event.target.closest('[data-base-reverse-cancel]')) { event.target.closest('.p4-base-reverse-row').remove(); return; }
+        const reversePreview = event.target.closest('[data-base-reverse-preview]');
+        if (reversePreview) {
+          const holder = reversePreview.closest('.p4-base-reverse-row'), receiptId = holder.previousElementSibling.dataset.receiptId;
+          const reason = holder.querySelector('[data-base-reverse-reason]').value, documentReference = holder.querySelector('[data-base-reverse-ref]').value;
+          if (text(reason).length < 3 || text(documentReference).length < 3) { status('A reason and a document reference are required to reverse a change.', true); return; }
+          const payload = { academicYear: year, expectedVersion: data.versionToken, receiptId, reason, documentReference };
+          showPreview('reverse', payload, () => api.reverseDoeBaseAllocation(facultyId, { ...payload, preview: true }));
+          return;
+        }
+        if (event.target.closest('[data-base-pending-cancel]')) { pending = null; renderPending(); status('Change cancelled. Nothing was saved.'); return; }
+        if (event.target.closest('[data-base-pending-confirm]') && pending) {
+          const { kind, payload, requestId, allocationId } = pending;
+          const final = { ...payload, requestId, confirm: true };
+          const work = kind === 'remove' ? () => api.removeDoeBaseAllocation(facultyId, allocationId, final)
+            : kind === 'reverse' ? () => api.reverseDoeBaseAllocation(facultyId, final)
+            : () => api.saveDoeBaseAllocation(facultyId, final);
+          apply(work, kind === 'remove' ? 'Base DOE value removed. Its dates are now uncovered.' : kind === 'reverse' ? 'Change reversed. The original and the reversal stay in the history.' : 'Base DOE saved.');
         }
       });
       const observer = new MutationObserver(() => { if (!section.isConnected) { disposed = true; observer.disconnect(); } });

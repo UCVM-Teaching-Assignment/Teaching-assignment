@@ -98,10 +98,10 @@ test('confirm one Faculty: year-end values for the whole year, no Office overrid
   const { store, call, id, view } = setup();
   // Selin Aydin has a 35% Office override in 2026-27; amend her Teaching base to 30% from January 1.
   let v = await view('uid-owner', 'fac-005', '2026-27');
-  assert.equal((await call('uid-owner', 'POST', `/api/v1/doe/base-allocations/${id('fac-005')}`, { academicYear: '2026-27', expectedVersion: v.versionToken, change: { categoryCode: 'teaching', allocationDoe: 30, effectiveFrom: '2027-01-01', documentReference: 'Amendment 2026-044' } })).status, 200);
+  assert.equal((await call('uid-owner', 'POST', `/api/v1/doe/base-allocations/${id('fac-005')}`, { academicYear: '2026-27', expectedVersion: v.versionToken, mode: 'amend', reason: 'Synthetic test change', confirm: true, change: { categoryCode: 'teaching', allocationDoe: 30, effectiveFrom: '2027-01-01', documentReference: 'Amendment 2026-044' } })).status, 200);
   v = await view('uid-owner', 'fac-005', '2026-27');
   // Keep 2026-27 valid for confirmation: Service takes the freed 10% from January 1.
-  await call('uid-owner', 'POST', `/api/v1/doe/base-allocations/${id('fac-005')}`, { academicYear: '2026-27', expectedVersion: v.versionToken, change: { categoryCode: 'service_admin', allocationDoe: 60, effectiveFrom: '2027-01-01', documentReference: 'Amendment 2026-044' } });
+  await call('uid-owner', 'POST', `/api/v1/doe/base-allocations/${id('fac-005')}`, { academicYear: '2026-27', expectedVersion: v.versionToken, mode: 'amend', reason: 'Synthetic test change', confirm: true, change: { categoryCode: 'service_admin', allocationDoe: 60, effectiveFrom: '2027-01-01', documentReference: 'Amendment 2026-044' } });
   const next = await view('uid-owner', 'fac-005', '2027-28');
   assert.equal(next.confirmation.status, 'not_confirmed');
   assert.deepEqual(next.confirmation.suggestion.values, { teaching: 30, research: 10, service_admin: 60 });
@@ -122,7 +122,7 @@ test('confirm one Faculty: year-end values for the whole year, no Office overrid
   const again = await call('uid-owner', 'POST', `/api/v1/doe/base-allocations/${id('fac-005')}/confirm`, { academicYear: '2027-28', expectedVersion: c.versionToken, reference: 'again' });
   assert.deepEqual([again.status, again.body.error.code], [409, 'BASE_DOE_ALREADY_RECORDED']);
   // Editing after confirmation shows "Confirmed, then edited".
-  const edited = await call('uid-owner', 'POST', `/api/v1/doe/base-allocations/${id('fac-005')}`, { academicYear: '2027-28', expectedVersion: c.versionToken, change: { categoryCode: 'research', allocationDoe: 12, documentReference: 'Correction 2027-001' } });
+  const edited = await call('uid-owner', 'POST', `/api/v1/doe/base-allocations/${id('fac-005')}`, { academicYear: '2027-28', expectedVersion: c.versionToken, mode: 'amend', reason: 'Synthetic test change', confirm: true, change: { categoryCode: 'research', allocationDoe: 12, documentReference: 'Correction 2027-001' } });
   assert.equal(edited.body.baseAllocations.confirmation.status, 'modified');
   // Change History records the confirmation for administrators.
   const history = JSON.stringify((await call('uid-owner', 'GET', '/api/v1/change-history?scope=dashboard&academicYear=2027-28')).body);
@@ -135,10 +135,10 @@ test('bulk confirmation: preview, selection and exclusions', async () => {
   const { call, id, view } = setup();
   // Make one previous year invalid and one incomplete.
   let v = await view('uid-owner', 'fac-008', '2026-27');
-  await call('uid-owner', 'POST', `/api/v1/doe/base-allocations/${id('fac-008')}`, { academicYear: '2026-27', expectedVersion: v.versionToken, change: { categoryCode: 'service_admin', allocationDoe: 70, documentReference: 'Test: invalid total' } });
+  await call('uid-owner', 'POST', `/api/v1/doe/base-allocations/${id('fac-008')}`, { academicYear: '2026-27', expectedVersion: v.versionToken, mode: 'amend', reason: 'Synthetic test change', confirm: true, change: { categoryCode: 'service_admin', allocationDoe: 70, documentReference: 'Test: invalid total' } });
   v = await view('uid-owner', 'fac-012', '2026-27');
   const research = v.categories.find(c => c.categoryCode === 'research').entries[0];
-  await call('uid-owner', 'DELETE', `/api/v1/doe/base-allocations/${id('fac-012')}/${research.allocationId}`, { academicYear: '2026-27', expectedVersion: v.versionToken, documentReference: 'Test: incomplete' });
+  await call('uid-owner', 'DELETE', `/api/v1/doe/base-allocations/${id('fac-012')}/${research.allocationId}`, { academicYear: '2026-27', expectedVersion: v.versionToken, documentReference: 'Test: incomplete', reason: 'Synthetic test removal', confirm: true });
   const preview = (await call('uid-owner', 'GET', '/api/v1/doe/base-allocations?academicYear=2027-28')).body.confirmationPreview;
   const row = legacy => preview.faculty.find(f => f.facultyId === id(legacy));
   assert.equal(preview.sourceAcademicYear, '2026-27');

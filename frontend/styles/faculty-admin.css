@@ -192,3 +192,9 @@ body{font-family:"Segoe UI",Arial,Helvetica,sans-serif;background:var(--bg);colo
 .p4-doe-base-section .p4-base-confirm{margin:8px 0;padding:10px;border:1px dashed var(--border);border-radius:4px}
 .p4-doe-base-section .p4-base-confirm-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:9px;margin:8px 0}
 .p4-doe-base-section .p4-base-confirm-row .field{flex:1;min-width:220px}
+/* AD-03: preview before saving and the change history. */
+.p4-doe-base-section .p4-base-pending{border-style:solid;border-color:var(--uc-red);background:var(--surface,#fff)}
+.p4-doe-base-section .p4-base-pending h4,.p4-doe-base-section .p4-base-history h4{margin:4px 0 6px}
+.p4-doe-base-section .p4-base-history{margin-top:14px}
+.p4-doe-base-section .p4-base-history-table td{vertical-align:top}
+.p4-doe-base-section .p4-base-remove-confirm .input{min-width:180px;flex:1}

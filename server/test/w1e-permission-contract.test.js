@@ -34,7 +34,7 @@ test('W1E permission contract covers every SQL repository object and stored proc
     ...Object.values(contract.afcCancelWriteSets).flat(), ...contract.outsideW1eWriteProcedures, ...contract.swapReadProcedures, ...Object.values(contract.swapWriteSets).flat(),
     ...contract.calendarReadProcedures, ...contract.cccScheduleReadProcedures, ...Object.values(contract.calendarWriteSets).flat(),
     ...contract.schedulingReadProcedures,...Object.values(contract.schedulingWriteSets).flat(),
-    ...contract.afcFormProcedures,...contract.afcRecordDocumentProcedures,...contract.cccReplacementProcedures,...contract.historyReadProcedures,...contract.historyPolicyAuditFunctions,...contract.masterRefreshTrustedProcedures,...contract.traineeReadProcedures,...contract.availabilityReadProcedures
+    ...contract.afcFormProcedures,...contract.afcRecordDocumentProcedures,...contract.cccReplacementProcedures,...contract.historyReadProcedures,...contract.historyPolicyAuditFunctions,...contract.masterRefreshTrustedProcedures,...contract.traineeReadProcedures,...contract.availabilityReadProcedures,...contract.baseDoeReadProcedures,...contract.baseDoeWriteProcedures
   ];
   assert.deepEqual([...new Set(objects)].sort(), [...new Set([...contract.readObjects, ...contract.p2ReadObjects, ...contract.p4ReadObjects, ...contract.manualReadObjects, ...contract.rolePeriodReadObjects,...contract.afcRecordDocumentReadObjects,...contract.masterRefreshReadObjects])].sort());
   assert.deepEqual([...new Set(procedures)].sort(), [...new Set(expectedObjects.filter(name => name.startsWith('paws_api.')))].sort());
@@ -176,4 +176,13 @@ test('Availability adds only one scoped read procedure and no table grants or me
  assert.deepEqual(contract.availabilityReadProcedures,['paws_api.ListFacultyAvailability']);
  assert.deepEqual([...availability.matchAll(/GRANT EXECUTE ON OBJECT::([\w.]+) TO paws_runtime_read/g)].map(m=>m[1]),contract.availabilityReadProcedures);
  assert.doesNotMatch(availability,/ALTER ROLE|CREATE USER|GRANT SELECT|GRANT[^;]*ON SCHEMA|\b(?:INSERT|UPDATE|DELETE)\s+(?:INTO\s+)?(?:paws|staging)\./i);
+});
+
+test('AD-03 base DOE adds four scoped read procedures and one write procedure for the DOE admin role only',()=>{
+ const sql=fs.readFileSync(path.join(root,'database/azure-sql/060_doe_base_allocation_write.sql'),'utf8');
+ assert.deepEqual([...sql.matchAll(/GRANT EXECUTE ON OBJECT::([\w.]+) TO \[paws_runtime_read\]/g)].map(m=>m[1]),contract.baseDoeReadProcedures);
+ assert.deepEqual([...sql.matchAll(/GRANT EXECUTE ON OBJECT::([\w.]+) TO \[paws_runtime_doe_admin_write\]/g)].map(m=>m[1]),contract.baseDoeWriteProcedures);
+ assert.equal([...sql.matchAll(/^GRANT /gm)].length,6);
+ assert.match(sql,/GRANT SELECT ON OBJECT::paws\.DoeFacultyAllocation \(LegacyAdditive\) TO \[paws_runtime_read\];/);
+ assert.doesNotMatch(sql,/ALTER ROLE|CREATE USER|GRANT[^;]*ON SCHEMA|GRANT\s+(?:INSERT|UPDATE|DELETE)/i);
 });
