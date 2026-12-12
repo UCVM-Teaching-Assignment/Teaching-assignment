@@ -568,6 +568,23 @@
         const body=await request('/api/v1/doe/assignments/'+encodeURIComponent(id),{method:'DELETE',body:{academicYear,facultyId,expectedRevision,reason:String(reason||'')}});
         return body.assignment&&typeof body.assignment==='object'&&!Array.isArray(body.assignment)?body.assignment:{};
       },
+      // AD-01: dated base DOE allocations (Teaching + ten non-Teaching categories).
+      async doeBaseAllocations(facultyId,{academicYear,asOf}={}){
+        const id=String(facultyId??'').trim();if(!id)throw new Error('facultyId is required.');
+        const query=new URLSearchParams({academicYear:String(academicYear||'')});if(asOf)query.set('asOf',String(asOf));
+        const body=await request('/api/v1/doe/base-allocations/'+encodeURIComponent(id)+'?'+query.toString());
+        return body.baseAllocations&&typeof body.baseAllocations==='object'?body.baseAllocations:{};
+      },
+      async saveDoeBaseAllocation(facultyId,{academicYear,expectedVersion,change}={}){
+        const id=String(facultyId??'').trim();if(!id)throw new Error('facultyId is required.');
+        const body=await request('/api/v1/doe/base-allocations/'+encodeURIComponent(id),{method:'POST',body:{academicYear,expectedVersion,change:pickFields(change||{},['categoryCode','allocationDoe','effectiveFrom','effectiveTo','documentReference','attachmentUrl','notes'])}});
+        return body.baseAllocations&&typeof body.baseAllocations==='object'?body.baseAllocations:{};
+      },
+      async removeDoeBaseAllocation(facultyId,allocationId,{academicYear,expectedVersion,documentReference}={}){
+        const id=String(facultyId??'').trim(),row=String(allocationId??'').trim();if(!id||!row)throw new Error('facultyId and allocationId are required.');
+        const body=await request('/api/v1/doe/base-allocations/'+encodeURIComponent(id)+'/'+encodeURIComponent(row),{method:'DELETE',body:{academicYear,expectedVersion,documentReference}});
+        return body.baseAllocations&&typeof body.baseAllocations==='object'?body.baseAllocations:{};
+      },
       async saveDoeTargetOverride(facultyId,{academicYear,override=null}={}){
         const id=String(facultyId??'').trim();if(!id)throw new Error('facultyId is required.');
         const body=await request('/api/v1/doe/targets/'+encodeURIComponent(id),{method:'PUT',body:{academicYear,override}});

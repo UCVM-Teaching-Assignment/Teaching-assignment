@@ -218,6 +218,35 @@ function createDoeTargetOverrideRepository(store) {
   };
 }
 
+// AD-01: dated base DOE allocations (Teaching + the ten DoeFacultyAllocation
+// categories). Seeded from each existing Teaching target as one full-year
+// Teaching value; other categories start Missing (synthetic values are AD-02).
+function createDoeBaseAllocationRepository(store) {
+  const all = () => store.bag('doeBaseAllocations', () => store.tables.targets.filter(row => row.active !== false && row.contractTeachingDoe !== null && row.contractTeachingDoe !== undefined).map(row => {
+    const start = Number(String(row.academicYear).slice(0, 4));
+    return { allocationId: uuidFor(`base-doe:${row.facultyId}:${row.academicYear}:teaching`), facultyId: row.facultyId, academicYear: row.academicYear, categoryCode: 'teaching', allocationDoe: row.contractTeachingDoe, effectiveFrom: `${start}-05-01`, effectiveTo: `${start + 1}-04-30`, documentReference: row.source || 'Faculty Master List (synthetic)', attachmentUrl: null, notes: null, active: true, createdAtUtc: '2026-07-01T00:00:00.000Z', updatedAtUtc: '2026-07-01T00:00:00.000Z', createdBy: 'seed' };
+  }));
+  return {
+    async getFacultyBaseAllocations(facultyId, academicYear) {
+      if (!store.tables.faculty.some(row => row.facultyId === facultyId)) return null;
+      const target = store.tables.targets.find(row => row.facultyId === facultyId && row.academicYear === academicYear && row.active !== false);
+      return { rows: all().filter(row => row.facultyId === facultyId && row.academicYear === academicYear).map(clone), target: target ? clone(target) : null };
+    },
+    async saveFacultyBaseAllocations({ facultyId, academicYear, rows, teachingTarget, auditRecord }) {
+      const list = all();
+      for (let i = list.length - 1; i >= 0; i--) if (list[i].facultyId === facultyId && list[i].academicYear === academicYear) list.splice(i, 1);
+      list.push(...rows.map(clone));
+      if (teachingTarget) {
+        let row = store.tables.targets.find(r => r.facultyId === facultyId && r.academicYear === academicYear);
+        if (!row) { row = { doeFacultyTargetId: uuidFor(`target:${facultyId}:${academicYear}`), facultyId, academicYear, active: true, overrideDoe: null, overrideReason: null, overrideNotes: null, policyVersionId: null }; store.tables.targets.push(row); }
+        Object.assign(row, { contractTeachingDoe: teachingTarget.contractTeachingDoe, effectiveTargetDoe: teachingTarget.effectiveTargetDoe, source: teachingTarget.source, updatedBy: auditRecord.actorUid, updatedAt: auditRecord.changedAt });
+      }
+      store.audit({ domain: 'doe', changeType: auditRecord.action, facultyId, actorFirebaseUid: auditRecord.actorUid, before: { categoryCode: auditRecord.categoryCode, academicYear, values: auditRecord.before }, after: { categoryCode: auditRecord.categoryCode, academicYear, values: auditRecord.after, documentReference: auditRecord.documentReference } });
+      store.commit();
+    }
+  };
+}
+
 function createManualDoeRepository(store) {
   const list = () => store.bag('manualDoe', () => []);
   return {
@@ -242,4 +271,4 @@ function createManualDoeRepository(store) {
   };
 }
 
-module.exports = { createDoeEngineRepository, createDoePolicyRepository, createDoeWorksheetRepository, createDoeAssignmentRepository, createDoeTargetOverrideRepository, createManualDoeRepository, traineeRows, supervisionDoe, SUPERVISION_KEYS };
+module.exports = { createDoeEngineRepository, createDoePolicyRepository, createDoeWorksheetRepository, createDoeAssignmentRepository, createDoeTargetOverrideRepository, createDoeBaseAllocationRepository, createManualDoeRepository, traineeRows, supervisionDoe, SUPERVISION_KEYS };

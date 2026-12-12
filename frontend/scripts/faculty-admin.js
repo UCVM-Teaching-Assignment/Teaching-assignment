@@ -484,6 +484,11 @@
     const relationshipNote = canManage && facultyRecord.active !== false ? facultyManagement.relationshipWarning(linked) : '';
     pane.innerHTML = `<div class="profile-header"><div><div class="profile-name">${esc(facultyName(facultyRecord, facultyRecord.facultyId))}</div><div class="profile-sub">${esc(facultyRecord.email || '')}${facultyRecord.ucid ? ' · UCID ' + esc(facultyRecord.ucid) : ''}</div><div class="badges">${badges}</div>${specialtyHtml}</div>${actions}</div>${relationshipNote}<div class="profile-sections">${leaveHtml}${renderContractDoe(data.contractDoe, facultyRecord)}${renderDoeRuleBook(data.doeRuleBook)}${afcHtml}${rolesHtml}${renderTeachingCourses(assignments)}${section('Identity & contact', identity)}${section('Appointment', appointment)}${profile ? section('Specialty & education', professional, true) : ''}${joints}${scope}<section id="faculty-doe-worksheet" class="section wide"><div class="empty">Loading authoritative DOE Worksheet…</div></section></div>`;
     loadDetailDoeWorksheet(facultyRecord.facultyId, text(data.academicYear) || currentAcademicYear());
+    // AD-01: read-only base DOE for administrator roles, after Workload / Contract.
+    if (!selfMode && dashboardAdmin(currentUser)) {
+      const contract = pane.querySelector('.contract-doe-allocation');
+      if (contract) { const host = document.createElement('div'); host.className = 'faculty-base-doe-host'; contract.after(host); facultyBaseDoe?.view(host, facultyRecord); }
+    }
     const archiveHost=$('faculty-afc-originals');if(archiveHost){facultyArchive=window.PAWS_AFC_FORMS?.createArchiveController({api:UCVM_PAWS_DATA,host:archiveHost,getUser:()=>currentUser,getFacultyId:()=>selectedId===facultyRecord.facultyId?facultyRecord.facultyId:''});facultyArchive?.load();}
   }
 
@@ -662,6 +667,23 @@
       if (activeTab === 'doe-overview') await loadDoeOverview();
     }
   });
+  // AD-01: base DOE allocations. After a change, refresh the Office override
+  // section (it shows the annual Teaching base) and the same views as above.
+  let baseDoeForm = null, baseDoeFaculty = null;
+  const facultyBaseDoe = window.UCVM_FACULTY_DOE_BASE?.create({
+    api: UCVM_PAWS_DATA,
+    academicYear: currentAcademicYear,
+    canWrite: () => !selfMode && dashboardAdmin(currentUser) && facultyAdminWriteEnabled && UCVM_PAWS_DATA.doeAdminWriteEnabled?.() === true,
+    onSaved: async () => {
+      if (baseDoeForm?.isConnected && baseDoeFaculty) facultyDoeEdit?.mount(baseDoeForm, baseDoeFaculty);
+      doeWorksheetView?.invalidate();
+      aggregateCache.doeOverview = null;
+      invalidateFacultyDetails();
+      if (selectedId) await selectFacultyDetail(selectedId);
+      if (activeTab === 'doe-list') await loadDoeList(true);
+      if (activeTab === 'doe-overview') await loadDoeOverview();
+    }
+  });
   const rolePeriodsEditor = (() => {
     let editRoles = [];
     const allRoles = () => [...(aggregateCache.roles || []), ...editRoles, ...(selectedDetail?.roles || []).map(r => ({...r,facultyId:selectedDetail.faculty.facultyId}))];
@@ -677,7 +699,7 @@
     getFaculty: () => faculty,
     getSelectedDetail: () => selectedDetail,
     getFacultyDetail: facultyId => UCVM_PAWS_DATA.dashboardFacultyById(facultyId),
-    onEditOpen: (form, f, p, detail) => { rolePeriodsEditor.remember(detail); facultyDoeEdit?.mount(form, f); const roles = rolePeriodsEditor.rolesFor(f.facultyId); form.querySelector('#faculty-record-fields')?.insertAdjacentHTML('beforeend', '<section class="form-section"><h3>Roles &amp; Appointments · effective periods</h3>' + roles.map(r => '<p>' + esc(r.roleType) + ' · ' + esc(r.courseOrSubjectOrRotation) + ' · ' + esc(window.PAWS_ROLE_PERIODS.status(r).label) + ' ' + rolePeriodsEditor.action(r) + '</p>').join('') + '</section>'); },
+    onEditOpen: (form, f, p, detail) => { rolePeriodsEditor.remember(detail); facultyDoeEdit?.mount(form, f); baseDoeForm = form; baseDoeFaculty = f; facultyBaseDoe?.mount(form, f); const roles = rolePeriodsEditor.rolesFor(f.facultyId); form.querySelector('#faculty-record-fields')?.insertAdjacentHTML('beforeend', '<section class="form-section"><h3>Roles &amp; Appointments · effective periods</h3>' + roles.map(r => '<p>' + esc(r.roleType) + ' · ' + esc(r.courseOrSubjectOrRotation) + ' · ' + esc(window.PAWS_ROLE_PERIODS.status(r).label) + ' ' + rolePeriodsEditor.action(r) + '</p>').join('') + '</section>'); },
     notify: showToast,
     onChanged: async (id, requestedStatus) => {
       if (['all','pending'].includes(requestedStatus)) facultyStatus=requestedStatus;
