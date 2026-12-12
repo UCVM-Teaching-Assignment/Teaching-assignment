@@ -16,6 +16,7 @@
   let engine=null,selectedYear='',selectedCode='',tab='calendar',dialog=null,message='',rolloverPreview=null,comparisonYear='',calendarMonth='all',lastHeaderUid='',roleBulkSnapshot=null,officeView='datasets';
   let calendarLayers=defaultLayers();
   let teachingImport=null,pendingPublication=null;
+  let selectionRevision=0;
   function identity(){
     const demo=root.UCVM_PAWS_DEMO_API;
     const current=root.firebase&&root.firebase.auth&&root.firebase.auth().currentUser;
@@ -66,6 +67,7 @@
   const PHASE_LABELS={planning:'Planning',review:'Planning · Review',active:'Current',archived:'Archived · Read-only'};
   const shownVersion=(role,stage)=>stage==='archived'?'Historical':isAdfa(role)?'Working / Confirmed':'Published';
   function clearYearSelection(){
+    selectionRevision++;
     selectedCode='';rolloverPreview=null;comparisonYear='';calendarMonth='all';calendarLayers=defaultLayers();
     roleBulkSnapshot=null;officeView='datasets';
     teachingImport=null;pendingPublication=null;
@@ -533,25 +535,25 @@
     if(action==='restore'&&root.confirm('Restore '+selectedYear+' and recalculate conflicts from current AFC?'))m.restoreYear(a,selectedYear);
     if(action==='reset'&&!readOnlyAdministrator(a.role)&&root.confirm('Reset this browser-local Academic Year Workspace?')){m.reset();clearYearSelection();selectedYear=m.getPreferredYear(a);tab='calendar';}
   }
-  async function downloadOfficeExport(id,format){
+  async function downloadOfficeExport(id,format,isCurrent){
     const a=actual(),m=load(),year=selectedYear,view=m.getOfficeProgress(a,year);
     const receipt=view.exports.find(row=>row.id===id);
     if(!receipt)throw Error('Export was not found in the selected year.');
     const data=format==='xlsx'
       ?await root.UCVM_PAWS_DEMO_API.officeWorkbook(m.officeExportTable(a,year,id),year)
       :{bytes:'\ufeff'+m.officeExportCsv(a,year,id),contentType:'text/csv;charset=utf-8'};
-    const current=identity();
-    if(!dialog?.open||selectedYear!==year||current?.uid!==a.uid||current.role!==a.role)return;
-    let url;
-    try{
-      url=root.URL.createObjectURL(new Blob([data.bytes],{type:data.contentType}));
-      const file=doc.createElement('a');
-      file.href=url;file.download='paws-'+year+'-'+receipt.template+'-'+id+'.'+format;
-      doc.body.appendChild(file);
-      try{file.click();}finally{file.remove();}
-      if(receipt.status==='Generated')await withWorkspaceLock(()=>m.advanceOfficeExport(a,year,id,'Exported'));
-      message=(format==='xlsx'?'Excel':'CSV')+' download started. Delivery status is recorded separately.';
-    }finally{if(url)root.setTimeout(()=>root.URL.revokeObjectURL(url),1000);}
+    return withWorkspaceLock(()=>{
+      if(!isCurrent())return;
+      const url=root.URL.createObjectURL(new Blob([data.bytes],{type:data.contentType}));
+      try{
+        const file=doc.createElement('a');
+        file.href=url;file.download='paws-'+year+'-'+receipt.template+'-'+id+'.'+format;
+        doc.body.appendChild(file);
+        try{file.click();}finally{file.remove();}
+        m.recordOfficeExportDownload(a,year,id);
+        return (format==='xlsx'?'Excel':'CSV')+' download started. Delivery status is recorded separately.';
+      }finally{root.setTimeout(()=>root.URL.revokeObjectURL(url),1000);}
+    });
   }
   async function previewCalendarFile(form){
     const target=actual(),year=selectedYear,values=new FormData(form),file=values.get('file');
@@ -586,13 +588,19 @@
         message=result.accepted+' historical suggestions accepted into Working.';
       });return;}
       const download=event.target.closest('[data-my-download-export]');if(download){
-        const expectedYear=selectedYear,expectedActor=identity()?.uid;
+        const opened=dialog,year=selectedYear,revision=selectionRevision,actor=identity();
+        if(!actor)return;
+        const isCurrent=()=>{
+          const current=identity();
+          return dialog===opened&&opened.open&&selectedYear===year&&selectionRevision===revision&&
+            current?.uid===actor.uid&&current.role===actor.role&&current.facultyId===actor.facultyId;
+        };
         download.disabled=true;
-        downloadOfficeExport(download.dataset.myDownloadExport,download.dataset.myExportFormat).then(()=>{
-          if(dialog?.open&&selectedYear===expectedYear&&identity()?.uid===expectedActor)render();
-        },error=>{
-          if(dialog?.open&&selectedYear===expectedYear&&identity()?.uid===expectedActor)guard(()=>{throw error;});
-        });
+        let result;
+        try{result=await downloadOfficeExport(download.dataset.myDownloadExport,download.dataset.myExportFormat,isCurrent);}
+        catch(error){result=error.message||String(error);}
+        finally{download.disabled=false;}
+        if(result&&isCurrent()){message=result;render();}
         return;
       }
       const advance=event.target.closest('[data-my-advance-export]');if(advance){guard(()=>{
