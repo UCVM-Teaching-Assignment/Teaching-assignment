@@ -36,9 +36,9 @@ function createSqlDoeWorksheetRepository(db) {
 
   async function loadSources(academicYear, facultyId = null) {
     const params = { academicYear, facultyId: text(facultyId), limit: 501 };
-    const [facultyRows, targetRows, policyRows, reserveRows, assignmentRows, sessionRows, legacyRoleRows, supervisionSourceRows, manualRows] = await Promise.all([
+    const [facultyRows, targetRows, policyRows, reserveRows, assignmentRows, sessionRows, legacyRoleRows, supervisionSourceRows, manualRows, baseRows, leaveRows] = await Promise.all([
       db.query(
-        `SELECT TOP (@limit) f.FacultyId AS facultyId, f.DisplayName AS displayName, f.Stream AS stream, f.Active AS facultyActive
+        `SELECT TOP (@limit) f.FacultyId AS facultyId, f.DisplayName AS displayName, f.Stream AS stream, f.Active AS facultyActive, f.Fte AS fte
            FROM paws.Faculty AS f
           WHERE (@facultyId=N'' OR f.FacultyId=TRY_CONVERT(uniqueidentifier,@facultyId))
           ORDER BY f.DisplayName, f.FacultyId`, params),
@@ -129,8 +129,27 @@ function createSqlDoeWorksheetRepository(db) {
         Notes AS notes,Revision AS revision,UpdatedAtUtc AS calculatedAt
         FROM paws.ManualDoeAssignment WHERE AcademicYear=@academicYear AND Active=1
           AND (@facultyId=N'' OR FacultyId=TRY_CONVERT(uniqueidentifier,@facultyId))
-        ORDER BY FacultyId,CreatedAtUtc,AssignmentId`, params)
+        ORDER BY FacultyId,CreatedAtUtc,AssignmentId`, params),
+      // AD-04: active base DOE values (migration 060 columns, read grant 061).
+      db.query(`SELECT a.DoeFacultyAllocationId AS allocationId, a.FacultyId AS facultyId, a.CategoryCode AS categoryCode,
+                a.AllocationDoe AS allocationDoe, CONVERT(char(10),a.EffectiveFrom,23) AS effectiveFrom, CONVERT(char(10),a.EffectiveTo,23) AS effectiveTo,
+                a.DocumentReference AS documentReference, a.SourceReference AS sourceReference, a.LegacyAdditive AS legacyAdditive
+           FROM paws.DoeFacultyAllocation AS a
+          WHERE a.AcademicYear=@academicYear AND a.Active=1
+            AND (@facultyId=N'' OR a.FacultyId=TRY_CONVERT(uniqueidentifier,@facultyId))
+          ORDER BY a.FacultyId, a.CategoryCode, a.EffectiveFrom, a.DoeFacultyAllocationId`, params),
+      // AD-04: Special Leave in the year. Deductions are not supported on SQL
+      // yet (AD-05/AD-06), so these records only mark Effective as incomplete.
+      db.query(`SELECT r.AfcRecordId AS afcRecordId, r.FacultyId AS facultyId, CONVERT(char(10),r.StartDate,23) AS startDate, CONVERT(char(10),r.EndDate,23) AS endDate
+           FROM paws.vAfcRecordUnified AS r
+          -- Imported AFC rows have no reason code; their purpose text names Special Leave.
+          WHERE r.Active=1 AND (r.ReasonCode=N'special' OR (r.ReasonCode IS NULL AND LOWER(LTRIM(RTRIM(r.LegacyPurpose))) IN (N'special', N'special leave')))
+            AND r.StartDate<=DATEFROMPARTS(TRY_CONVERT(int,LEFT(@academicYear,4))+1,4,30) AND r.EndDate>=DATEFROMPARTS(TRY_CONVERT(int,LEFT(@academicYear,4)),5,1)
+            AND (@facultyId=N'' OR r.FacultyId=TRY_CONVERT(uniqueidentifier,@facultyId))
+          ORDER BY r.FacultyId, r.StartDate, r.AfcRecordId`, params)
     ]);
+    const byFaculty = rows => { const map = new Map(); for (const row of rows || []) { const key = text(row.facultyId).toLowerCase(); if (!map.has(key)) map.set(key, []); map.get(key).push(row); } return map; };
+    const baseByFaculty = byFaculty(baseRows), leaveByFaculty = byFaculty(leaveRows);
 
     if (facultyRows.length > 500) throw Object.assign(new Error('DOE source coverage exceeds 500 faculty; complete coverage is required before producing worksheet or publication evidence.'), { code: 'DOE_SOURCE_LIMIT_EXCEEDED' });
     const policy = policyRows.length === 1 ? policyRows[0] : null;
@@ -248,7 +267,12 @@ function createSqlDoeWorksheetRepository(db) {
           effectiveTargetDoe: number(targetRow.effectiveTargetDoe), source: text(targetRow.source),
           policyVersionId: text(targetRow.policyVersionId)
         } : { contractTeachingDoe: null, overrideDoe: null, effectiveTargetDoe: null },
-        reservePolicy: { ...reservePolicy }, lines
+        reservePolicy: { ...reservePolicy }, lines,
+        fte: number(row.fte),
+        baseAllocations: (baseByFaculty.get(key) || []).map(b => ({ allocationId: text(b.allocationId), categoryCode: text(b.categoryCode), allocationDoe: number(b.allocationDoe),
+          effectiveFrom: text(b.effectiveFrom), effectiveTo: text(b.effectiveTo), documentReference: text(b.documentReference), sourceReference: text(b.sourceReference),
+          legacyAdditive: b.legacyAdditive === true || b.legacyAdditive === 1, active: true })),
+        specialLeave: { supported: false, records: (leaveByFaculty.get(key) || []).map(l => ({ afcRecordId: text(l.afcRecordId), startDate: text(l.startDate), endDate: text(l.endDate) })) }
       };
     });
   }

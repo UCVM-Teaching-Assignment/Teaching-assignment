@@ -81,5 +81,39 @@
     const deductionDoe=Object.fromEntries(CATEGORIES.map(k=>[k,baseDoe[k]===null?null:round(baseDoe[k]-effectiveDoe[k])]));
     return {date,academicYear:year,originalFte,originalDoe:baseDoe,deductionFte,deductionDoe,effectiveFte,effectiveDoe,availability:availabilityAt(date,leaves),applied,pending,flags};
   }
-  return Object.freeze({CATEGORIES,academicYearForDate,yearsForRange,validateAllocation,availabilityAt,evaluate});
+  // AD-04: one academic year's approved deductions, for the annual DOE view.
+  // Only approved, active, Available Special Leave overlapping the year counts,
+  // with its allocation for that year. A leave held for review (Pending
+  // Deduction, Adjustment Required, Ready to Apply, a changed base source or
+  // paused dates) stays listed but is not subtracted. Missing stays null.
+  function annualDeductions({academicYear,source,leaves=[]}={}){
+    const bounds=(()=>{const start=Number(String(academicYear).slice(0,4));return {start:`${start}-05-01`,end:`${start+1}-04-30`};})();
+    const baseDoe=Object.fromEntries(CATEGORIES.map(k=>[k,num(source?.doe?.[k])])),originalFte=num(source?.fte);
+    const remaining={...baseDoe};let remainingFte=originalFte;
+    const deductionDoe=Object.fromEntries(CATEGORIES.map(k=>[k,0]));let deductionFte=0;
+    const applied=[],held=[];
+    const inYear=l=>l?.active!==false&&specialAvailable(l)&&l?.startDate<=bounds.end&&l?.endDate>=bounds.start;
+    const ordered=(Array.isArray(leaves)?leaves:[]).filter(inYear)
+      .sort((a,b)=>String(a.approvedAt||a.createdAtUtc||'').localeCompare(String(b.approvedAt||b.createdAtUtc||''))||(Number(a.approvalOrder||0)-Number(b.approvalOrder||0))||String(a.id||a.afcRecordId||'').localeCompare(String(b.id||b.afcRecordId||'')));
+    for(const leave of ordered){
+      const id=leave.id||leave.afcRecordId||'',allocation=leave.allocationsByYear?.[academicYear],deduction=num(leave.fteDeduction);
+      const record={id,startDate:leave.startDate,endDate:leave.endDate,fteDeduction:deduction,allocation:allocation?{...allocation}:null};
+      if(leave.approved===false){held.push({...record,status:'Pending Approval',errors:[]});continue;}
+      const result=validateAllocation(deduction,allocation,source);
+      const missing=result.errors.some(x=>x.includes('SOURCE_MISSING')||x==='DOE_ALLOCATION_REQUIRED');
+      const sourceChanged=leave.sourceFingerprintByYear?.[academicYear]!==undefined&&leave.sourceFingerprintByYear?.[academicYear]!==JSON.stringify(source);
+      const paused=Array.isArray(leave.suspendedIntervals)&&leave.suspendedIntervals.some(span=>span.startDate<=bounds.end&&span.endDate>=bounds.start);
+      const requestedHold=leave.confirmedYears?.[academicYear]===false||leave.suspendedYears?.[academicYear]===true||sourceChanged||paused;
+      const exceeding=deduction!==null&&remainingFte!==null&&deduction>remainingFte+0.000001||CATEGORIES.some(k=>num(allocation?.[k])!==null&&remaining[k]!==null&&allocation[k]>remaining[k]+0.000001);
+      if(!result.valid||requestedHold||exceeding){
+        held.push({...record,status:missing?'Pending Deduction':!result.valid||exceeding?'Adjustment Required':'Ready to Apply',errors:result.errors});
+        continue;
+      }
+      remainingFte=round(remainingFte-deduction);deductionFte=round(deductionFte+deduction);
+      for(const k of CATEGORIES){remaining[k]=round(remaining[k]-allocation[k]);deductionDoe[k]=round(deductionDoe[k]+allocation[k]);}
+      applied.push({...record,status:'Applied'});
+    }
+    return {academicYear,originalFte,baseDoe,deductionFte,deductionDoe,applied,held};
+  }
+  return Object.freeze({CATEGORIES,academicYearForDate,yearsForRange,validateAllocation,availabilityAt,evaluate,annualDeductions});
 });

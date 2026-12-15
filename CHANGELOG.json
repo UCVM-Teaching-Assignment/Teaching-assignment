@@ -2,6 +2,19 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "date": "2026-12-15",
+      "pr": 131,
+      "title": "Show Faculty DOE by category: Base, Assigned, Manual, Special Leave, Effective and Remaining (AD-04)",
+      "changes": [
+        "The Faculty DOE Worksheet now shows Teaching, Research and Service side by side: Base (with its dated values and document reference), Assigned, Manual, Special Leave, Effective and Remaining. Research and Service show N/A for Assigned and Manual.",
+        "Effective Teaching is the Office override if set, otherwise the Teaching base, minus approved Special Leave for the selected academic year. Remaining Teaching and its Within / Over DOE warning now use Effective minus Assigned; the original target stays visible.",
+        "Pending Special Leave and leave that needs adjustment are listed but not deducted. A missing or incomplete value is shown as Missing or Incomplete, never as 0.",
+        "The eight Teaching sub-categories appear as an expandable breakdown of Teaching and are not added to the total again.",
+        "Special Leave deductions are now checked against the base Research and Service values (one source); the separate Research and Service fields on the Teaching target are retired.",
+        "Azure SQL: migration 061 lets the read-only runtime role read the dated base DOE columns for the worksheet. Special Leave deductions are not available on SQL yet (AD-05/AD-06), so Faculty with Special Leave in the year show Effective and Remaining as incomplete there. Not applied to Beta or production by this change."
+      ]
+    },
+    {
       "date": "2026-12-09",
       "pr": 130,
       "title": "Change base DOE safely: amendments, corrections, reversals and the Azure SQL write path (AD-03)",

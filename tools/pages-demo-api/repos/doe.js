@@ -6,6 +6,7 @@ const { resolveTeachingDoe, resolveRoleDoe, calculateSupervisionDoe } = require(
 const { uuidFor, mulberry32 } = require('../ids.js');
 const { baseDoeSeedRows } = require('../base-doe-seed.js');
 const { clone, sqlError, teachingRows } = require('./core.js');
+const basePolicy = require('../../../frontend/scripts/doe-base-allocation-policy.js');
 
 const RESERVE = { splitThreshold: 20, splitRatio: 0.5, highTeachingTraineeCeiling: 15, teachingFocusedTraineeCeiling: 20, rollingAverageYears: 3 };
 const SUPERVISION_KEYS = ['undergraduate', 'vetm506', 'fourthYearPreceptor', 'im', 'graduatePrimary', 'graduateCosupervisor', 'postdoctoral'];
@@ -158,6 +159,12 @@ function worksheetSources(store, academicYear, facultyId = null) {
       facultyId: member.facultyId, displayName: member.displayName, stream: member.stream, facultyActive: member.active, academicYear, policyStatus: 'consistent',
       targetPolicyVersionLabel: active ? active.version.versionLabel : '', workloadSourceReference: 'Teaching Assignments 2026-27 MASTER (synthetic)',
       supervisionDataAvailable: Boolean(trainee),
+      // AD-04: base DOE and this year's Special Leave for the category breakdown.
+      fte: member.fte ?? null,
+      baseAllocations: baseAllocationRows(store).filter(row => row.facultyId === member.facultyId && row.academicYear === academicYear && row.active !== false).map(clone),
+      specialLeave: { supported: true, records: (t.afcRecords || []).filter(r => r.facultyId === member.facultyId && r.active !== false && r.reasonCode === 'special' && r.availability === 'available' && r.specialLeave
+          && r.startDate <= `${Number(academicYear.slice(0, 4)) + 1}-04-30` && r.endDate >= `${academicYear.slice(0, 4)}-05-01`)
+        .map(r => ({ ...r, ...r.specialLeave, id: r.afcRecordId, approved: true, approvedAt: r.approvedAtUtc || r.createdAtUtc })) },
       target: target ? { contractTeachingDoe: target.contractTeachingDoe, overrideDoe: target.overrideDoe, overrideReason: target.overrideReason || '', overrideNotes: target.overrideNotes || '', effectiveTargetDoe: target.effectiveTargetDoe, source: target.source, policyVersionId: target.policyVersionId || '' } : { contractTeachingDoe: null, overrideDoe: null, effectiveTargetDoe: null },
       reservePolicy: { ...RESERVE }, lines: lines.map(line => ({ ...line, policyVersionId: active?.version.policyVersionId || '' }))
     };
@@ -222,8 +229,11 @@ function createDoeTargetOverrideRepository(store) {
 // AD-01: dated base DOE allocations (Teaching + the ten DoeFacultyAllocation
 // categories). Seeded from each existing Teaching target as one full-year
 // Teaching value; other categories start Missing (synthetic values are AD-02).
-function createDoeBaseAllocationRepository(store) {
-  const all = () => store.bag('doeBaseAllocations', () => {
+// Base DOE rows (AD-01..AD-03) for every Faculty member and year. Shared by the
+// base allocation repository, the worksheet and Special Leave (AD-04), so the
+// Testing site has one source for Teaching, Research and Service.
+function baseAllocationRows(store) {
+  return store.bag('doeBaseAllocations', () => {
     const teaching = store.tables.targets.filter(row => row.active !== false && row.contractTeachingDoe !== null && row.contractTeachingDoe !== undefined).map(row => {
       const start = Number(String(row.academicYear).slice(0, 4));
       return { allocationId: uuidFor(`base-doe:${row.facultyId}:${row.academicYear}:teaching`), facultyId: row.facultyId, academicYear: row.academicYear, categoryCode: 'teaching', allocationDoe: row.contractTeachingDoe, effectiveFrom: `${start}-05-01`, effectiveTo: `${start + 1}-04-30`, documentReference: row.source || 'Faculty Master List (synthetic)', attachmentUrl: null, notes: null, active: true, createdAtUtc: '2026-07-01T00:00:00.000Z', updatedAtUtc: '2026-07-01T00:00:00.000Z', createdBy: 'seed' };
@@ -234,6 +244,23 @@ function createDoeBaseAllocationRepository(store) {
     for (const target of seed.targets) if (!store.tables.targets.some(t => t.facultyId === target.facultyId && t.academicYear === target.academicYear)) store.tables.targets.push(target);
     return [...teaching, ...seed.rows];
   });
+}
+
+// AD-04: the per-category base that Special Leave deductions are checked
+// against. Research and Service come from the base allocations only (the
+// target's former serviceDoe / researchDoe fields are retired); Teaching is
+// the contract Teaching target, which the base allocation keeps in step.
+// A category that does not cover the whole year is null (Missing), never 0.
+function baseCategorySource(store, facultyId, academicYear) {
+  const member = store.tables.faculty.find(row => row.facultyId === facultyId);
+  const target = store.tables.targets.find(row => row.facultyId === facultyId && row.academicYear === academicYear && row.active !== false);
+  const rows = baseAllocationRows(store).filter(row => row.facultyId === facultyId && row.academicYear === academicYear && row.active !== false);
+  const annual = code => { const a = basePolicy.annualBase(rows.filter(row => row.categoryCode === code), academicYear); return a.complete ? a.value : null; };
+  return { fte: member?.fte ?? null, doe: { teaching: target?.contractTeachingDoe ?? null, service: annual('service_admin'), research: annual('research') } };
+}
+
+function createDoeBaseAllocationRepository(store) {
+  const all = () => baseAllocationRows(store);
   const confirmations = () => store.bag('doeBaseConfirmations', () => ({}));
   // AD-03: receipts and a revision per Faculty member and year, as in SQL 060.
   const receipts = () => store.bag('doeBaseReceipts', () => []);
@@ -342,4 +369,4 @@ function createManualDoeRepository(store) {
   };
 }
 
-module.exports = { createDoeEngineRepository, createDoePolicyRepository, createDoeWorksheetRepository, createDoeAssignmentRepository, createDoeTargetOverrideRepository, createDoeBaseAllocationRepository, createManualDoeRepository, traineeRows, supervisionDoe, SUPERVISION_KEYS };
+module.exports = { baseAllocationRows, baseCategorySource, createDoeEngineRepository, createDoePolicyRepository, createDoeWorksheetRepository, createDoeAssignmentRepository, createDoeTargetOverrideRepository, createDoeBaseAllocationRepository, createManualDoeRepository, traineeRows, supervisionDoe, SUPERVISION_KEYS };

@@ -1,6 +1,8 @@
 'use strict';
 
 const { applyTeachingReserve, normalizePolicy } = require('./doe-reserve-service');
+const basePolicy = require('../../../frontend/scripts/doe-base-allocation-policy.js');
+const leavePolicy = require('../../../frontend/scripts/afc-special-leave-policy.js');
 
 const text = value => String(value ?? '').trim();
 const finite = value => {
@@ -27,6 +29,83 @@ function sumLines(lines) {
 function policyVersion(lines) {
   const ids = [...new Set(lines.map(row => text(row.policyVersionId)).filter(Boolean))];
   return ids.length === 1 ? ids[0] : ids.length > 1 ? 'mixed' : '';
+}
+
+
+// AD-04: Teaching, Research and Service by source. Base comes from the base
+// DOE allocation (AD-01..AD-03); the Teaching target is the Office override
+// when set, otherwise the Teaching base; approved Special Leave for this
+// academic year is then deducted. Research and Service have no assigned work
+// in PAWS, so Assigned and Manual are not applicable (null, never 0). Missing
+// or unavailable values stay null and are named, never shown as zero.
+const PRIMARY = [['teaching', 'Teaching'], ['research', 'Research'], ['service_admin', 'Service']];
+const LEAVE_KEY = { teaching: 'teaching', research: 'research', service_admin: 'service' };
+function categoryBreakdown(source, { academicYear, target, assigned, manualRoleDoe }) {
+  const supplied = Array.isArray(source.baseAllocations);
+  const rows = supplied ? source.baseAllocations.filter(row => row && row.active !== false) : [];
+  const annual = code => basePolicy.annualBase(rows.filter(row => row.categoryCode === code), academicYear);
+  const entries = code => rows.filter(row => row.categoryCode === code).sort((a, b) => String(a.effectiveFrom).localeCompare(String(b.effectiveFrom)))
+    .map(row => ({ allocationId: text(row.allocationId), allocationDoe: finite(row.allocationDoe), effectiveFrom: text(row.effectiveFrom), effectiveTo: text(row.effectiveTo),
+      documentReference: text(row.documentReference) || text(row.sourceReference), legacyAdditive: row.legacyAdditive === true }));
+  const contract = finite(source.target?.contractTeachingDoe);
+  const teachingRows = rows.filter(row => row.categoryCode === 'teaching');
+  const baseOf = code => {
+    if (!supplied) return { value: null, state: 'not_supplied', source: 'none', entries: [] };
+    if (code === 'teaching' && !teachingRows.length) return contract === null
+      ? { value: null, state: 'missing', source: 'none', entries: [] }
+      : { value: contract, state: 'complete', source: 'contract_teaching_target', entries: [] };
+    const a = annual(code);
+    return { value: a.complete ? a.value : null, state: a.missing ? 'missing' : a.complete ? 'complete' : 'incomplete', coveredDays: a.coveredDays, totalDays: a.totalDays, source: 'base_allocation', entries: entries(code) };
+  };
+  const base = Object.fromEntries(PRIMARY.map(([code]) => [code, baseOf(code)]));
+
+  // Special Leave: same source shape the deduction was validated against.
+  const leaveData = source.specialLeave;
+  const leaveSource = { fte: finite(source.fte), doe: { teaching: contract, service: base.service_admin.value, research: base.research.value } };
+  let leave;
+  if (leaveData === undefined) leave = { status: 'not_supplied', applied: [], held: [], records: [], deductionDoe: null, deductionFte: null };
+  else if (leaveData.supported !== true) {
+    const records = (leaveData.records || []).map(r => ({ id: text(r.afcRecordId || r.id), startDate: text(r.startDate), endDate: text(r.endDate) }));
+    leave = { status: records.length ? 'unavailable' : 'none', applied: [], held: [], records, deductionDoe: records.length ? null : { teaching: 0, research: 0, service: 0 }, deductionFte: records.length ? null : 0 };
+  } else {
+    const result = leavePolicy.annualDeductions({ academicYear, source: leaveSource, leaves: leaveData.records || [] });
+    leave = { status: result.applied.length ? 'applied' : result.held.length ? 'held' : 'none', applied: result.applied, held: result.held, records: [],
+      deductionDoe: result.deductionDoe, deductionFte: result.deductionFte };
+  }
+  const deduction = code => leave.deductionDoe ? finite(leave.deductionDoe[LEAVE_KEY[code]]) ?? 0 : null;
+
+  const categories = PRIMARY.map(([code, label]) => {
+    const isTeaching = code === 'teaching';
+    const start = isTeaching ? target : base[code].value;
+    const leaveDoe = deduction(code);
+    const effective = leave.status === 'not_supplied' ? start : start === null || leaveDoe === null ? null : round(start - leaveDoe);
+    const effectiveState = start === null ? (isTeaching ? 'target_missing' : base[code].state) : leave.status === 'unavailable' ? 'leave_unavailable' : 'complete';
+    return {
+      categoryCode: code, label, base: base[code],
+      ...(isTeaching ? { override: finite(source.target?.overrideDoe) === null ? null : { value: finite(source.target.overrideDoe), reason: text(source.target.overrideReason) }, targetDoe: target } : {}),
+      assigned: isTeaching ? { applicable: true, value: assigned } : { applicable: false, value: null },
+      manual: isTeaching ? { applicable: true, value: manualRoleDoe } : { applicable: false, value: null },
+      specialLeave: { status: leave.status, value: leaveDoe },
+      effective: { value: effective, state: effectiveState },
+      ...(isTeaching ? { remaining: { value: effective === null || assigned === null ? null : round(effective - assigned) } } : {})
+    };
+  });
+  // The eight Teaching sub-categories break Teaching down; they are not added
+  // again. Values imported as additive keep their totals (AD-02).
+  const subs = basePolicy.SUB_CODES.map(code => ({ categoryCode: code, label: basePolicy.label(code), base: baseOf(code) }));
+  const legacyAdditive = [...new Set(rows.filter(row => row.legacyAdditive === true && basePolicy.SUB_CODES.includes(row.categoryCode)).map(row => row.categoryCode))];
+  const summary = supplied ? basePolicy.summarize(Object.fromEntries([...PRIMARY.map(([code]) => [code, annual(code)]), ...basePolicy.SUB_CODES.map(code => [code, annual(code)])]
+    .map(([code, a]) => code === 'teaching' && !teachingRows.length ? [code, contract === null ? null : contract] : [code, a])), finite(source.fte), { legacyAdditive }) : null;
+  const flags = [];
+  for (const c of categories) {
+    if (c.base.state === 'missing') flags.push({ code: 'BASE_MISSING', category: c.categoryCode, message: `${c.label} base DOE is missing.` });
+    else if (c.base.state === 'incomplete') flags.push({ code: 'BASE_INCOMPLETE', category: c.categoryCode, message: `${c.label} base DOE does not cover the whole year.` });
+  }
+  if (supplied && base.teaching.source === 'base_allocation' && base.teaching.value !== null && contract !== null && Math.abs(base.teaching.value - contract) > 0.0001)
+    flags.push({ code: 'TEACHING_BASE_TARGET_MISMATCH', category: 'teaching', message: `Teaching base (${base.teaching.value}%) differs from the contract Teaching target (${contract}%).` });
+  for (const h of leave.held) flags.push({ code: 'SPECIAL_LEAVE_HELD', category: null, message: `Special Leave ${h.startDate} to ${h.endDate} is ${h.status}; it is shown but not deducted.`, afcRecordId: h.id });
+  if (leave.status === 'unavailable') flags.push({ code: 'SPECIAL_LEAVE_DEDUCTIONS_UNAVAILABLE', category: null, message: 'Special Leave deductions are not available on this backend; Effective and Remaining are incomplete.' });
+  return { categories, teachingBreakdown: subs, legacyAdditive, summary, specialLeave: leave, flags, fte: finite(source.fte) };
 }
 
 function createWorksheetService({ repository } = {}) {
@@ -85,6 +164,13 @@ function createWorksheetService({ repository } = {}) {
 
     sections.supervision.appliedSubtotal = reserve ? reserve.appliedSupervision : null;
     const assigned = reserve ? round(sections.scheduledTeaching.subtotal + sections.roles.subtotal + sections.adjustments.subtotal + reserve.appliedSupervision) : null;
+    const academic = text(source.academicYear || academicYear);
+    const byCategory = /^\d{4}-\d{2}$/.test(academic) ? categoryBreakdown(source, { academicYear: academic, target, assigned, manualRoleDoe }) : null;
+    const teachingView = byCategory?.categories[0];
+    if (byCategory?.specialLeave.status === 'unavailable') errors.push({ code: 'SPECIAL_LEAVE_DEDUCTIONS_UNAVAILABLE', message: 'Special Leave deductions are not available on this backend, so Effective and Remaining Teaching are incomplete.', blocking: false });
+    // AD-04: the Teaching obligation after approved Special Leave.
+    const effectiveTeaching = teachingView ? teachingView.effective.value : target;
+    const leaveTeaching = teachingView ? teachingView.specialLeave.value : null;
     const lastCalculatedAt = lines.map(row => text(row.calculatedAt)).filter(Boolean).sort().at(-1) || '';
     return {
       facultyId: text(source.facultyId || facultyId), academicYear: text(source.academicYear || academicYear),
@@ -99,8 +185,10 @@ function createWorksheetService({ repository } = {}) {
         scheduledTeachingDoe: sections.scheduledTeaching.subtotal, roleDoe: sections.roles.subtotal,
         rawSupervisionDoe: sections.supervision.rawSubtotal, appliedSupervisionDoe: sections.supervision.appliedSubtotal,
         adjustmentDoe: sections.adjustments.subtotal, assignedTeachingDoe: assigned,
-        effectiveTargetDoe: target, remainingDoe: assigned === null || target === null ? null : round(target - assigned)
+        effectiveTargetDoe: target, specialLeaveTeachingDoe: leaveTeaching, effectiveTeachingDoe: effectiveTeaching,
+        remainingDoe: assigned === null || effectiveTeaching === null ? null : round(effectiveTeaching - assigned)
       },
+      byCategory,
       lastCalculatedAt
     };
   }

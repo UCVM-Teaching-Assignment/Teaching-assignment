@@ -168,6 +168,7 @@
         ['Scheduled / assigned teaching', totals.scheduledTeachingDoe], ['Role DOE', totals.roleDoe],
         ['Raw supervision DOE', totals.rawSupervisionDoe], ['Applied supervision DOE', totals.appliedSupervisionDoe],
         ['Other approved adjustments', totals.adjustmentDoe], ['Total assigned teaching DOE', totals.assignedTeachingDoe],
+        ['Special Leave (Teaching)', totals.specialLeaveTeachingDoe], ['Effective Teaching (after leave)', totals.effectiveTeachingDoe],
         ['Remaining / Overage', totals.remainingDoe]
       ].map(([label, value]) => `<div class="p4-doe-worksheet-card"><span>${esc(label)}</span><strong>${esc(finiteDoe(value) === null && missingData ? 'Pending data / policy' : formatDoe(value))}</strong></div>`).join('');
       const provenance = (worksheet.lines || []).map(line => {
@@ -181,7 +182,46 @@
       const targetPolicy = worksheet.targetPolicyVersionLabel || target.policyVersionId;
       const policyText = worksheet.policyVersionId ? `Calculation policy ${worksheet.policyVersionId}` : worksheet.workloadSourceReference ? `Workload policy ${worksheet.workloadSourceReference}` : 'Annual calculation policy not recorded';
       const calculationText = worksheet.lastCalculatedAt ? `latest calculation evidence ${worksheet.lastCalculatedAt}` : 'No annual calculation record; line values retain their recorded source';
-      return `<div class="p4-doe-worksheet"><div class="section-title">Faculty DOE Worksheet · ${esc(worksheet.academicYear || 'Academic Year unavailable')}</div><p class="aux-note">Calculation status: <strong>${esc(statusLabel)}</strong> ${referenceBubble(policyText + (targetPolicy ? ' · Target source '+targetPolicy : '') + ' · '+calculationText, 'Calculation source')}</p><div class="p4-doe-worksheet-summary">${cards}</div>${reserveSummary}${issues ? `<ul class="warn-box">${issues}</ul>` : ''}<div class="table-wrap p4-doe-worksheet-lines"><table class="data-table"><thead><tr><th>Category</th><th>Activity</th><th>Course / Subject / Scope</th><th>DOE</th><th>Status</th><th>Rule / Calculation / Reference provenance</th></tr></thead><tbody>${provenance || '<tr><td colspan="6" class="empty">No DOE calculation lines recorded for this year.</td></tr>'}</tbody></table></div>${renderLookupBreakdown(worksheet)}</div>`;
+      return `<div class="p4-doe-worksheet"><div class="section-title">Faculty DOE Worksheet · ${esc(worksheet.academicYear || 'Academic Year unavailable')}</div><p class="aux-note">Calculation status: <strong>${esc(statusLabel)}</strong> ${referenceBubble(policyText + (targetPolicy ? ' · Target source '+targetPolicy : '') + ' · '+calculationText, 'Calculation source')}</p><div class="p4-doe-worksheet-summary">${cards}</div>${renderCategories(worksheet.byCategory)}${reserveSummary}${issues ? `<ul class="warn-box">${issues}</ul>` : ''}<div class="table-wrap p4-doe-worksheet-lines"><table class="data-table"><thead><tr><th>Category</th><th>Activity</th><th>Course / Subject / Scope</th><th>DOE</th><th>Status</th><th>Rule / Calculation / Reference provenance</th></tr></thead><tbody>${provenance || '<tr><td colspan="6" class="empty">No DOE calculation lines recorded for this year.</td></tr>'}</tbody></table></div>${renderLookupBreakdown(worksheet)}</div>`;
+    }
+
+    // AD-04: Teaching, Research and Service by source. Missing, incomplete or
+    // unavailable values are named, never shown as 0. Assigned and Manual are
+    // N/A for Research and Service. The Teaching sub-categories are a
+    // breakdown of Teaching and are not added again.
+    function renderCategories(view) {
+      if (!view || !Array.isArray(view.categories)) return '';
+      const pct = value => esc(formatDoe(value));
+      const STATE = { missing: 'Missing', incomplete: 'Incomplete', not_supplied: 'Not supplied', target_missing: 'Target missing', leave_unavailable: 'Incomplete · Special Leave not available' };
+      const baseCell = b => b.value !== null && b.value !== undefined ? pct(b.value) : `<span class="p4-base-missing">${esc(STATE[b.state] || 'Missing')}${b.state === 'incomplete' ? ` · ${esc(b.coveredDays)} of ${esc(b.totalDays)} days` : ''}</span>`;
+      const sourceText = b => b.source === 'contract_teaching_target' ? 'Contract Teaching target (no dated Teaching base yet)'
+        : (b.entries || []).length ? b.entries.map(e => `${formatDoe(e.allocationDoe)} · ${e.effectiveFrom} → ${e.effectiveTo} · ${e.documentReference || 'no reference'}${e.legacyAdditive ? ' · imported as additive' : ''}`).join('\n') : 'No base DOE recorded';
+      const leave = view.specialLeave || {};
+      const leaveCell = c => leave.status === 'unavailable' ? '<span class="p4-base-missing">Not available on this backend</span>'
+        : leave.status === 'not_supplied' ? '<span class="p4-base-ref">Not supplied</span>'
+        : c.specialLeave.value === null ? '<span class="p4-base-missing">Missing</span>' : (c.specialLeave.value ? `−${pct(c.specialLeave.value)}` : pct(0));
+      const na = '<span class="p4-base-ref" title="Not applicable">N/A</span>';
+      const cell = (part, missingLabel) => part.applicable === false ? na : part.value === null || part.value === undefined ? `<span class="p4-base-missing">${esc(missingLabel)}</span>` : pct(part.value);
+      const rows = view.categories.map(c => {
+        const isTeaching = c.categoryCode === 'teaching';
+        const effective = c.effective.value === null ? `<span class="p4-base-missing">${esc(STATE[c.effective.state] || 'Incomplete')}</span>` : `<strong>${pct(c.effective.value)}</strong>`;
+        const target = isTeaching ? `<div class="p4-base-ref">Target ${c.targetDoe === null || c.targetDoe === undefined ? 'missing' : esc(formatDoe(c.targetDoe))}${c.override ? ` · Office override${c.override.reason ? ` (${esc(c.override.reason)})` : ''} replaces the base` : ''}</div>` : '';
+        const remaining = isTeaching ? (c.remaining.value === null ? '<span class="p4-base-missing">Incomplete</span>' : `<strong>${pct(c.remaining.value)}</strong>`) : na;
+        return `<tr data-doe-category="${esc(c.categoryCode)}"><th scope="row">${esc(c.label)}</th><td>${baseCell(c.base)} ${referenceBubble(sourceText(c.base), 'Source')}${target}</td><td>${cell(c.assigned, 'Pending')}</td><td>${cell(c.manual, 'Pending')}</td><td>${leaveCell(c)}</td><td>${effective}</td><td>${remaining}</td></tr>`;
+      }).join('');
+      const subs = (view.teachingBreakdown || []).map(c => `<tr class="p4-base-sub"><td>↳ ${esc(c.label)}${(view.legacyAdditive || []).includes(c.categoryCode) ? ' <span class="p4-base-ref">(imported as additive)</span>' : ''}</td><td>${c.base.value === null ? '<span class="p4-base-ref">—</span>' : pct(c.base.value)}</td><td>${referenceBubble(sourceText(c.base), 'Source')}</td></tr>`).join('');
+      const leaveList = [...(leave.applied || []).map(l => `<li>${esc(l.startDate)} → ${esc(l.endDate)} · <strong>Applied</strong> · Teaching ${esc(formatDoe(l.allocation?.teaching))}, Research ${esc(formatDoe(l.allocation?.research))}, Service ${esc(formatDoe(l.allocation?.service))}</li>`),
+        ...(leave.held || []).map(l => `<li>${esc(l.startDate)} → ${esc(l.endDate)} · <strong>${esc(l.status)}</strong> · shown, not deducted</li>`),
+        ...(leave.records || []).map(l => `<li>${esc(l.startDate)} → ${esc(l.endDate)} · Special Leave recorded; deductions not available on this backend</li>`)].join('');
+      const flags = (view.flags || []).map(f => `<li>${esc(f.message)}</li>`).join('');
+      const total = view.summary && view.summary.totalDoe !== null && view.summary.totalDoe !== undefined ? `Total base DOE ${pct(view.summary.totalDoe)} (Teaching + Research + Service${(view.legacyAdditive || []).length ? ' + values imported as additive' : ''})${view.summary.expectedDoe !== null && view.summary.expectedDoe !== undefined ? ` · FTE × 100 = ${pct(view.summary.expectedDoe)}` : ''}` : 'Total base DOE not available until every primary category is complete.';
+      return `<section class="p4-doe-categories" aria-label="DOE by category"><h3>DOE by category · ${esc(view.categories.length)} categories</h3>
+        <p class="aux-note">Effective Teaching = Office override if set, otherwise the Teaching base, minus approved Special Leave for this year. Remaining = Effective − Assigned. Pending leave and leave that needs adjustment are listed but not deducted.</p>
+        <div class="table-wrap"><table class="data-table p4-doe-category-table"><thead><tr><th scope="col">Category</th><th scope="col">Base · source</th><th scope="col">Assigned</th><th scope="col">Manual</th><th scope="col">Special Leave</th><th scope="col">Effective</th><th scope="col">Remaining</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="aux-note">${total}</p>
+        ${subs ? `<details class="p4-doe-teaching-breakdown"><summary>Teaching breakdown (8 sub-categories · part of Teaching, not added again)</summary><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Sub-category</th><th scope="col">Base</th><th scope="col">Source</th></tr></thead><tbody>${subs}</tbody></table></div></details>` : ''}
+        ${leaveList ? `<div class="p4-doe-leave"><strong>Special Leave this year</strong><ul>${leaveList}</ul></div>` : ''}
+        ${flags ? `<ul class="warn-box p4-doe-category-flags">${flags}</ul>` : ''}</section>`;
     }
 
     function finite(value) { return value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value); }
@@ -279,11 +319,13 @@
         const person = roster.get(String(row.facultyId).toLowerCase()) || {};
         const specialty = person.teachingArea || person.professionalCategory || '—';
         const assigned = finite(row.assignedTeachingDoe), target = finite(row.effectiveTargetDoe), remaining = finite(row.remainingDoe);
+        const leave = finite(row.specialLeaveTeachingDoe), effectiveTeaching = finite(row.effectiveTeachingDoe);
+        const afterLeave = leave ? `<div class="muted">${esc(formatDoe(effectiveTeaching))} after Special Leave</div>` : (row.issueCodes || []).includes('SPECIAL_LEAVE_DEDUCTIONS_UNAVAILABLE') ? '<div class="muted">Special Leave not available · incomplete</div>' : '';
         const remainingText = balanceBadge(remaining, row.status, row.facultyId);
         const state = row.status === 'calculated' ? 'Calculated' : reviewButton(row.facultyId, 'Calculation status', row.issueCount);
         const value = (number, label) => finite(number) === null ? reviewButton(row.facultyId, label) : esc(formatDoe(number));
         const action = editAction(row.facultyId);
-        return `<tr><td><strong>${esc(showFaculty(person.preferredFirstName && person.preferredLastName ? person : row.displayName || person.displayName || row.facultyId))}</strong><div class="muted">${esc(row.facultyId)}</div></td><td>${esc([person.rank, specialty].filter(Boolean).join(' · ') || '—')}</td><td>${value(target, 'Target DOE')}</td><td>${value(row.scheduledTeachingDoe, 'Scheduled teaching DOE')}</td><td>${value(row.roleDoe, 'Role DOE')}</td><td>${value(row.rawSupervisionDoe, 'Raw supervision DOE')}</td><td>${value(row.appliedSupervisionDoe, 'Applied supervision DOE')}</td><td>${value(row.adjustmentDoe, 'Adjustment DOE')}</td><td><strong>${value(assigned, 'Assigned DOE')}</strong></td><td>${remainingText}</td><td>${policySummary(row)}</td><td>${state}</td><td><button type="button" class="btn btn-small" data-doe-view="${esc(row.facultyId)}">View DOE</button>${action}</td></tr>`;
+        return `<tr><td><strong>${esc(showFaculty(person.preferredFirstName && person.preferredLastName ? person : row.displayName || person.displayName || row.facultyId))}</strong><div class="muted">${esc(row.facultyId)}</div></td><td>${esc([person.rank, specialty].filter(Boolean).join(' · ') || '—')}</td><td>${value(target, 'Target DOE')}${afterLeave}</td><td>${value(row.scheduledTeachingDoe, 'Scheduled teaching DOE')}</td><td>${value(row.roleDoe, 'Role DOE')}</td><td>${value(row.rawSupervisionDoe, 'Raw supervision DOE')}</td><td>${value(row.appliedSupervisionDoe, 'Applied supervision DOE')}</td><td>${value(row.adjustmentDoe, 'Adjustment DOE')}</td><td><strong>${value(assigned, 'Assigned DOE')}</strong></td><td>${remainingText}</td><td>${policySummary(row)}</td><td>${state}</td><td><button type="button" class="btn btn-small" data-doe-view="${esc(row.facultyId)}">View DOE</button>${action}</td></tr>`;
       });
       body.innerHTML = rows.join('') || '<tr><td colspan="13" class="empty">No Faculty Worksheets are available for the current Academic Year.</td></tr>';
     }

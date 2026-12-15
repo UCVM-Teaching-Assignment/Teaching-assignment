@@ -7,6 +7,7 @@ const { uuidFor } = require('../ids.js');
 const activation=require('../faculty-activation.js');
 const { dateRange, versionOf, bumpVersion } = require('./afc-date-change.js');
 const leavePolicy = require('../../../frontend/scripts/afc-special-leave-policy.js');
+const { baseCategorySource } = require('./doe.js');
 
 const AFC_REASONS = { university_travel: 'University Travel', vacation: 'Vacation', rsl: 'RSL', medical: 'Medical', mat: 'MAT', special: 'Special', other: 'Other' };
 const hexVersion = n => '0x' + Number(n).toString(16).toUpperCase().padStart(16, '0');
@@ -92,11 +93,8 @@ function createFacultyAdminRepository(store) {
 
 function createAfcWriteRepository(store) {
   const t = () => store.tables;
-  const sourceForYear = (facultyId, year) => {
-    const member=t().faculty.find(row=>row.facultyId===facultyId);
-    const target=t().targets.find(row=>row.facultyId===facultyId&&row.academicYear===year&&row.active!==false);
-    return {fte:member?.fte??null,doe:{teaching:target?.contractTeachingDoe??null,service:target?.serviceDoe??null,research:target?.researchDoe??null}};
-  };
+  // AD-04: Research and Service come from base DOE (AD-01), not the Teaching target.
+  const sourceForYear = (facultyId, year) => baseCategorySource(store, facultyId, year);
   const validateLeave = (facultyId,startDate,endDate,specialLeave) => {
     if(!specialLeave||typeof specialLeave!=='object')throw sqlError(51213,'Special Leave deduction required');
     const years=leavePolicy.yearsForRange(startDate,endDate),confirmedYears={},sourceFingerprintByYear={};

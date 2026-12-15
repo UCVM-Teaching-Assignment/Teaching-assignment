@@ -32,9 +32,15 @@ PRINT 'DOE_BASE_060_FIXTURE_READY';
 $migration=Get-Content -LiteralPath (Join-Path $repoPath 'database/azure-sql/060_doe_base_allocation_write.sql') -Raw
 $acceptance=Get-Content -LiteralPath (Join-Path $repoPath 'database/azure-sql/060_doe_base_allocation_write_acceptance.sql') -Raw
 $rollback=Get-Content -LiteralPath (Join-Path $repoPath 'database/azure-sql/rollback_060_doe_base_allocation_write.sql') -Raw
+# AD-04: read grant for the Faculty DOE worksheet.
+$read061=Get-Content -LiteralPath (Join-Path $repoPath 'database/azure-sql/061_doe_base_allocation_read.sql') -Raw
+$read061Acceptance=Get-Content -LiteralPath (Join-Path $repoPath 'database/azure-sql/061_doe_base_allocation_read_acceptance.sql') -Raw
+$rollback061=Get-Content -LiteralPath (Join-Path $repoPath 'database/azure-sql/rollback_061_doe_base_allocation_read.sql') -Raw
 Invoke-TestSql $fixture 'VetMed-Ops'
 Invoke-TestSql $migration 'VetMed-Ops'
 Invoke-TestSql $acceptance 'VetMed-Ops'
+Invoke-TestSql $read061 'VetMed-Ops'
+Invoke-TestSql $read061Acceptance 'VetMed-Ops'
 
 # 2. Rollback refuses once base DOE exists (business data is never dropped).
 $refused=$false
@@ -46,6 +52,13 @@ Write-Output 'DOE_BASE_060_ROLLBACK_REFUSES_WITH_DATA'
 . (Join-Path $PSScriptRoot 'test-calendar-activity-sql.ps1') -ContainerName $ContainerName -Through '041'
 Invoke-TestSql $fixture 'VetMed-Ops'
 Invoke-TestSql $migration 'VetMed-Ops'
+Invoke-TestSql $read061 'VetMed-Ops'
+Invoke-TestSql $rollback061 'VetMed-Ops'
+Invoke-TestSql @'
+IF EXISTS(SELECT 1 FROM sys.database_permissions p WHERE p.major_id=OBJECT_ID(N'paws.DoeFacultyAllocation') AND COL_NAME(p.major_id,p.minor_id) IN (N'EffectiveFrom',N'EffectiveTo',N'DocumentReference'))
+  THROW 53071,'061 rollback left the dated column grants.',1;
+PRINT 'DOE_BASE_061_ROLLBACK_OK';
+'@ 'VetMed-Ops'
 Invoke-TestSql $rollback 'VetMed-Ops'
 Invoke-TestSql @'
 IF COL_LENGTH(N'paws.DoeFacultyAllocation',N'LegacyAdditive') IS NOT NULL OR OBJECT_ID(N'paws.DoeBaseAllocationReceipt',N'U') IS NOT NULL
