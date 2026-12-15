@@ -8,6 +8,7 @@ const {createDashboardApi,validateAfcInput}=require('../server/src/data/dashboar
 const {isAdministratorRole}=require('../server/src/auth/role-policy.js');
 const {uuidFor}=require('../tools/pages-demo-api/ids.js');
 const leavePolicy=require('../frontend/scripts/afc-special-leave-policy.js');
+const {baseCategorySource,baseAllocationRows}=require('../tools/pages-demo-api/repos/doe.js');
 const DATE='2026-11-06T18:00:00.000Z';
 const fte25={fteDeduction:.25,allocationsByYear:{'2026-27':{teaching:15,service:5,research:5}}};
 function fixture(){
@@ -24,9 +25,9 @@ async function create(f,override={}){
   await f.writer.createAfcRecord(options);
   return f.store.tables.afcRecords.find(r=>r.afcRecordId===id);
 }
+// AD-04: Research and Service come from base DOE, the single source.
 function source(f,year='2026-27'){
-  const target=f.store.tables.targets.find(x=>x.facultyId===f.faculty.facultyId&&x.academicYear===year);
-  return {fte:f.faculty.fte,doe:{teaching:target?.contractTeachingDoe??null,service:target?.serviceDoe??null,research:target?.researchDoe??null}};
+  return baseCategorySource(f.store,f.faculty.facultyId,year);
 }
 function project(f,date){
   return leavePolicy.evaluate({date,source:source(f,leavePolicy.academicYearForDate(date)),leaves:f.store.tables.afcRecords.filter(r=>r.facultyId===f.faculty.facultyId).map(r=>({...r,...(r.specialLeave||{}),id:r.afcRecordId,approved:true,approvedAt:r.approvedAtUtc}))});
@@ -47,6 +48,8 @@ test('Admin creates an approved Available Leave while original Faculty FTE and D
 });
 test('Missing Service/Research source creates an approved Pending record without applying deductions',async()=>{
  const f=fixture();f.faculty=f.store.tables.faculty[1];
+ // No Research base for this Faculty member: the deduction cannot be checked yet.
+ for(const r of baseAllocationRows(f.store))if(r.facultyId===f.faculty.facultyId&&r.academicYear==='2026-27'&&r.categoryCode==='research')r.active=false;
  const row=await create(f);
  assert.equal(row.specialLeave.confirmedYears['2026-27'],false);
  assert.equal(project(f,'2026-11-15').effectiveFte,1);

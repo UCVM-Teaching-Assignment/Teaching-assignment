@@ -135,9 +135,9 @@ function targetRows(faculty) {
     facultyId: member.facultyId,
     academicYear: ACADEMIC_YEAR,
     contractTeachingDoe: member.contractTeachingDoe,
-    // Explicitly synthetic per-category contract allocations for ONE fixture.
-    // Do not infer missing Service / Research DOE for any other Faculty.
-    ...(index === 0 ? { serviceDoe: 30, researchDoe: 30 } : {}),
+    // AD-04: Research and Service live only in base DOE (the base allocations).
+    // The retired serviceDoe / researchDoe fields (30 / 30 on fac-001) matched
+    // the approved base values, so nothing was lost when they were removed.
     overrideDoe: index === 4 ? member.contractTeachingDoe - 5 : null,
     effectiveTargetDoe: index === 4 ? member.contractTeachingDoe - 5 : member.contractTeachingDoe,
     overrideReason: index === 4 ? 'RSL' : null,

@@ -52,7 +52,8 @@ test('DOE worksheet list uses one bounded SQL read per source category and inclu
   const repository = createSqlDoeWorksheetRepository(db);
   const sources = await repository.listFacultyWorksheetSources('2026-27');
   assert.deepEqual(sources.map(row => row.facultyId), ['active-1', 'inactive-1']);
-  assert.equal(calls.length, 9);
+  // AD-04 adds the base DOE and Special Leave reads.
+  assert.equal(calls.length, 11);
   assert.ok(calls.some(call => /TOP \(@limit\)/i.test(call.sql)));
   assert.ok(calls.every(call => call.params.academicYear === '2026-27'));
 });

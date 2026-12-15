@@ -75,11 +75,11 @@ jobs:
       - name: Check uploaded AFC form authorization and rollback
         shell: pwsh
         run: ./tools/test-afc-form-sql.ps1 -ContainerName paws-calendar-sql-test
-      - name: Check base DOE write path, retries, corrections and rollback (060)
+      - name: Check base DOE write path, retries, corrections and rollback (060) and the worksheet read grant (061)
         shell: pwsh
         run: |
           ./tools/test-doe-base-allocation-sql.ps1 -ContainerName paws-calendar-sql-test | Tee-Object -Variable output
-          foreach($marker in @('DOE_BASE_060_TOTALS_UNCHANGED','DOE_BASE_060_IMPORT_COMPATIBLE','DOE_BASE_060_ROLES_OK','DOE_BASE_060_AMENDMENT_OK','DOE_BASE_060_RETRY_IDEMPOTENT','DOE_BASE_060_GUARDS_OK','DOE_BASE_060_REVERSAL_OK','DOE_BASE_060_CORRECTION_OK','DOE_BASE_060_CONFIRMATION_OK','DOE_BASE_060_DISCREPANCY_REPORTED','DOE_BASE_060_AUDIT_AND_GRANTS_OK','DOE_BASE_060_ACCEPTANCE_OK','DOE_BASE_060_ROLLBACK_REFUSES_WITH_DATA','DOE_BASE_060_ROLLBACK_OK')){
+          foreach($marker in @('DOE_BASE_060_TOTALS_UNCHANGED','DOE_BASE_060_IMPORT_COMPATIBLE','DOE_BASE_060_ROLES_OK','DOE_BASE_060_AMENDMENT_OK','DOE_BASE_060_RETRY_IDEMPOTENT','DOE_BASE_060_GUARDS_OK','DOE_BASE_060_REVERSAL_OK','DOE_BASE_060_CORRECTION_OK','DOE_BASE_060_CONFIRMATION_OK','DOE_BASE_060_DISCREPANCY_REPORTED','DOE_BASE_060_AUDIT_AND_GRANTS_OK','DOE_BASE_060_ACCEPTANCE_OK','DOE_BASE_060_ROLLBACK_REFUSES_WITH_DATA','DOE_BASE_060_ROLLBACK_OK','DOE_BASE_061_GRANT_EXACT','DOE_BASE_061_WORKSHEET_READ_OK','DOE_BASE_061_ACCEPTANCE_OK','DOE_BASE_061_ROLLBACK_OK')){
             if(($output -join "`n") -notmatch $marker){throw "DOE_BASE_060_RECEIPT_MISSING: $marker"}
           }
       - name: Check whole-year CCC replacement and private recovery

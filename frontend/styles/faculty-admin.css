@@ -198,3 +198,17 @@ body{font-family:"Segoe UI",Arial,Helvetica,sans-serif;background:var(--bg);colo
 .p4-doe-base-section .p4-base-history{margin-top:14px}
 .p4-doe-base-section .p4-base-history-table td{vertical-align:top}
 .p4-doe-base-section .p4-base-remove-confirm .input{min-width:180px;flex:1}
+/* AD-04: DOE by category in the Faculty DOE Worksheet. */
+.p4-doe-categories{margin:12px 0}
+.p4-doe-categories h3{margin:0 0 4px;font-size:14px}
+.p4-doe-categories .p4-base-missing{color:#92400e;font-weight:600}
+.p4-doe-categories .p4-base-ref{color:var(--muted)}
+.p4-doe-categories .p4-base-sub td:first-child{padding-left:22px}
+.p4-doe-category-table th[scope=row]{text-align:left;white-space:nowrap}
+.p4-doe-category-table td{vertical-align:top}
+.p4-doe-teaching-breakdown{margin:6px 0}
+.p4-doe-teaching-breakdown summary{cursor:pointer;font-weight:600}
+.p4-doe-leave ul,.p4-doe-category-flags{margin:4px 0 8px 18px}
+.p4-doe-category-table{min-width:0;width:100%}
+.p4-doe-category-table th,.p4-doe-category-table td{white-space:normal}
+.p4-doe-category-table td:nth-child(2){max-width:260px}

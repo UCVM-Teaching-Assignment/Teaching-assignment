@@ -186,3 +186,9 @@ test('AD-03 base DOE adds four scoped read procedures and one write procedure fo
  assert.match(sql,/GRANT SELECT ON OBJECT::paws\.DoeFacultyAllocation \(LegacyAdditive\) TO \[paws_runtime_read\];/);
  assert.doesNotMatch(sql,/ALTER ROLE|CREATE USER|GRANT[^;]*ON SCHEMA|GRANT\s+(?:INSERT|UPDATE|DELETE)/i);
 });
+
+test('AD-04 061 adds only the three dated base DOE columns to the runtime read role',()=>{
+ const sql=fs.readFileSync(path.join(root,'database/azure-sql/061_doe_base_allocation_read.sql'),'utf8');
+ assert.deepEqual([...sql.matchAll(/^GRANT [^\n]+/gm)].map(m=>m[0]),['GRANT SELECT ON OBJECT::paws.DoeFacultyAllocation (EffectiveFrom, EffectiveTo, DocumentReference) TO [paws_runtime_read];']);
+ assert.doesNotMatch(sql,/ALTER ROLE|CREATE USER|GRANT[^;]*ON SCHEMA|GRANT\s+(?:INSERT|UPDATE|DELETE|EXECUTE)/i);
+});
